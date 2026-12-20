@@ -1,6 +1,10 @@
 package com.example.ui.screens
 
+import android.Manifest
+import android.content.pm.PackageManager
 import android.widget.Toast
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -39,6 +43,13 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -48,7 +59,12 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.core.content.ContextCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.example.data.model.ReplaySettings
+import com.example.service.ReplayAccessibilityService
 import com.example.ui.components.CyberCard
 import com.example.ui.theme.AppBackground
 import com.example.ui.theme.BorderSubtle
@@ -82,6 +98,53 @@ fun SettingsScreen(
     onClearBufferCache: () -> Unit
 ) {
     val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
+    val isAccessibilityBridgeEnabled by ReplayAccessibilityService.isAccessibilityActive.collectAsState()
+    val latestSettings by rememberUpdatedState(settings)
+    val latestOnUpdateSettings by rememberUpdatedState(onUpdateSettings)
+    var pendingAudioPermissionTarget by remember { mutableStateOf<String?>(null) }
+
+    DisposableEffect(lifecycleOwner, context) {
+        ReplayAccessibilityService.refreshStatus(context)
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                ReplayAccessibilityService.refreshStatus(context)
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+        }
+    }
+
+    val recordAudioPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        val target = pendingAudioPermissionTarget
+        pendingAudioPermissionTarget = null
+        if (granted) {
+            when (target) {
+                "mic" -> {
+                    latestOnUpdateSettings(latestSettings.copy(micAudioEnabled = true))
+                    Toast.makeText(
+                        context,
+                        "已开启麦克风语音混音，将同时收录自己与队友声音",
+                        Toast.LENGTH_SHORT
+                    ).show()
+                }
+                "internal" -> {
+                    latestOnUpdateSettings(latestSettings.copy(internalAudioEnabled = true))
+                    Toast.makeText(context, "已开启游戏内部原声录制", Toast.LENGTH_SHORT).show()
+                }
+            }
+        } else {
+            Toast.makeText(
+                context,
+                "需要麦克风录音权限才能启用语音录制，请在系统设置中授权",
+                Toast.LENGTH_LONG
+            ).show()
+        }
+    }
 
     val durationOptions = listOf(15, 30, 60, 120, 180)
     val fpsOptions = listOf(30, 60, 90, 120)
@@ -590,8 +653,21 @@ fun SettingsScreen(
                         title = "录制游戏内部原声",
                         subtitle = "捕获游戏技能音效与背景音乐 (Android 10+)",
                         checked = settings.internalAudioEnabled,
-                        onCheckedChange = {
-                            onUpdateSettings(settings.copy(internalAudioEnabled = it))
+                        onCheckedChange = { enabled ->
+                            if (!enabled) {
+                                onUpdateSettings(settings.copy(internalAudioEnabled = false))
+                            } else {
+                                val hasPerm = ContextCompat.checkSelfPermission(
+                                    context,
+                                    Manifest.permission.RECORD_AUDIO
+                                ) == PackageManager.PERMISSION_GRANTED
+                                if (hasPerm) {
+                                    onUpdateSettings(settings.copy(internalAudioEnabled = true))
+                                } else {
+                                    pendingAudioPermissionTarget = "internal"
+                                    recordAudioPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                                }
+                            }
                         },
                         testTag = "switch_internal_audio"
                     )
@@ -603,13 +679,211 @@ fun SettingsScreen(
 
                     SettingSwitchRow(
                         title = "同时录制麦克风语音",
-                        subtitle = "收录开黑队友沟通与解说人声",
+                        subtitle = "同时收录本人与《王者荣耀》等游戏队友说话声",
                         checked = settings.micAudioEnabled,
-                        onCheckedChange = {
-                            onUpdateSettings(settings.copy(micAudioEnabled = it))
+                        onCheckedChange = { enabled ->
+                            if (!enabled) {
+                                onUpdateSettings(settings.copy(micAudioEnabled = false))
+                            } else {
+                                val hasPerm = ContextCompat.checkSelfPermission(
+                                    context,
+                                    Manifest.permission.RECORD_AUDIO
+                                ) == PackageManager.PERMISSION_GRANTED
+                                if (hasPerm) {
+                                    onUpdateSettings(settings.copy(micAudioEnabled = true))
+                                    Toast.makeText(
+                                        context,
+                                        "已开启麦克风语音混音，建议同时开启下方无障碍双录辅助",
+                                        Toast.LENGTH_SHORT
+                                    ).show()
+                                } else {
+                                    pendingAudioPermissionTarget = "mic"
+                                    recordAudioPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                                }
+                            }
                         },
                         testTag = "switch_mic_audio"
                     )
+
+                    if (settings.micAudioEnabled) {
+                        Surface(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(top = 6.dp, bottom = 4.dp),
+                            shape = RoundedCornerShape(12.dp),
+                            color = if (isAccessibilityBridgeEnabled) SoftGreenBg else Color(0xFFFFF7E6)
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = "游戏连麦并发收音（无障碍模式）",
+                                        color = TextTitle,
+                                        fontSize = 13.sp,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                    Spacer(modifier = Modifier.height(2.dp))
+                                    Text(
+                                        text = if (isAccessibilityBridgeEnabled) {
+                                            "已开启 • 录屏期间将挂载无触控遮挡微标，突破系统单麦限制"
+                                        } else {
+                                            "未开启 • 有队友连麦时需开启无障碍辅助方可收录自己说话声"
+                                        },
+                                        color = if (isAccessibilityBridgeEnabled) SoftGreen else Color(0xFFD46B08),
+                                        fontSize = 11.sp,
+                                        lineHeight = 15.sp
+                                    )
+                                }
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Surface(
+                                    shape = RoundedCornerShape(8.dp),
+                                    color = if (isAccessibilityBridgeEnabled) SoftGreen else PrimaryBlue,
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .clickable {
+                                            ReplayAccessibilityService.openAccessibilitySettings(context)
+                                            Toast.makeText(
+                                                context,
+                                                "请在无障碍设置中找到「Game Replay Pro 连麦收音辅助」并开启",
+                                                Toast.LENGTH_LONG
+                                            ).show()
+                                        }
+                                        .testTag("btn_accessibility_mic_bridge")
+                                ) {
+                                    Text(
+                                        text = if (isAccessibilityBridgeEnabled) "已开启" else "去开启",
+                                        color = PureWhite,
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    if (settings.internalAudioEnabled || settings.micAudioEnabled) {
+                        HorizontalDivider(
+                            modifier = Modifier.padding(vertical = 10.dp),
+                            color = BorderSubtle
+                        )
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "收音音量平衡",
+                                color = TextTitle,
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Surface(
+                                shape = RoundedCornerShape(8.dp),
+                                color = PrimaryBlueLight,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .clickable {
+                                        onUpdateSettings(
+                                            settings.copy(
+                                                internalAudioVolume = 0.75f,
+                                                micAudioGain = 3.0f
+                                            )
+                                        )
+                                        Toast.makeText(
+                                            context,
+                                            "已恢复人声与游戏音效均衡比例",
+                                            Toast.LENGTH_SHORT
+                                        ).show()
+                                    }
+                                    .testTag("btn_reset_audio_balance")
+                            ) {
+                                Text(
+                                    text = "恢复推荐平衡",
+                                    color = PrimaryBlue,
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                                )
+                            }
+                        }
+
+                        if (settings.internalAudioEnabled) {
+                            Spacer(modifier = Modifier.height(10.dp))
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = "游戏/系统内录音量",
+                                    color = TextBody,
+                                    fontSize = 13.sp,
+                                    fontWeight = FontWeight.Medium
+                                )
+                                Text(
+                                    text = "${(settings.internalAudioVolume * 100).toInt()}%",
+                                    color = PrimaryBlue,
+                                    fontSize = 13.sp,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
+                            Slider(
+                                value = settings.internalAudioVolume.coerceIn(0f, 1f),
+                                onValueChange = { newVal ->
+                                    onUpdateSettings(settings.copy(internalAudioVolume = newVal))
+                                },
+                                valueRange = 0.0f..1.0f,
+                                colors = SliderDefaults.colors(
+                                    thumbColor = PrimaryBlue,
+                                    activeTrackColor = PrimaryBlue,
+                                    inactiveTrackColor = BorderSubtle
+                                ),
+                                modifier = Modifier.testTag("slider_internal_volume")
+                            )
+                        }
+
+                        if (settings.micAudioEnabled) {
+                            Spacer(modifier = Modifier.height(6.dp))
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = "麦克风人声增益",
+                                    color = TextBody,
+                                    fontSize = 13.sp,
+                                    fontWeight = FontWeight.Medium
+                                )
+                                Text(
+                                    text = String.format(Locale.US, "%.1fx (%d%%)", settings.micAudioGain, (settings.micAudioGain * 100).toInt()),
+                                    color = PrimaryBlue,
+                                    fontSize = 13.sp,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
+                            Slider(
+                                value = settings.micAudioGain.coerceIn(1.0f, 4.5f),
+                                onValueChange = { newVal ->
+                                    onUpdateSettings(settings.copy(micAudioGain = newVal))
+                                },
+                                valueRange = 1.0f..4.5f,
+                                colors = SliderDefaults.colors(
+                                    thumbColor = PrimaryBlue,
+                                    activeTrackColor = PrimaryBlue,
+                                    inactiveTrackColor = BorderSubtle
+                                ),
+                                modifier = Modifier.testTag("slider_mic_gain")
+                            )
+                        }
+                    }
                 }
             }
         }
@@ -800,7 +1074,7 @@ fun SettingsScreen(
                                     fontWeight = FontWeight.Bold
                                 )
                                 Text(
-                                    text = "已保存视频共占用：$usedMb • 应用版本 v1.5",
+                                    text = "已保存视频共占用：$usedMb • 应用版本 v1.6",
                                     color = TextMuted,
                                     fontSize = 12.sp
                                 )

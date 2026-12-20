@@ -37,7 +37,8 @@ data class DashboardUiState(
     val activeResolution: String = "1920x1080",
     val activeFps: Int = 60,
     val compressionRatio: String = "HEVC 50%高压缩",
-    val detectedGames: List<com.example.engine.InstalledGame> = emptyList()
+    val detectedGames: List<com.example.engine.InstalledGame> = emptyList(),
+    val isMicSilencedBySystem: Boolean = false
 )
 
 class ReplayViewModel(application: Application) : AndroidViewModel(application) {
@@ -99,7 +100,8 @@ class ReplayViewModel(application: Application) : AndroidViewModel(application) 
             activeResolution = status.activeResolution,
             activeFps = status.activeFps,
             compressionRatio = status.compressionRatio,
-            detectedGames = games
+            detectedGames = games,
+            isMicSilencedBySystem = status.isMicSilencedBySystem
         )
     }.stateIn(
         scope = viewModelScope,

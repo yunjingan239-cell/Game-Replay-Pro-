@@ -49,7 +49,8 @@ data class ServiceStatus(
     val currentOrientation: String = "横屏对局 (16:9)",
     val activeResolution: String = "1920x1080",
     val activeFps: Int = 60,
-    val compressionRatio: String = "HEVC 原画超清"
+    val compressionRatio: String = "HEVC 原画超清",
+    val isMicSilencedBySystem: Boolean = false
 )
 
 /**
@@ -65,6 +66,8 @@ class ReplayRecorderService : Service() {
     private var recordingEngine: ScreenRecordingEngine? = null
     private var mediaProjection: MediaProjection? = null
     private var wakeLock: PowerManager.WakeLock? = null
+    private var activeNotification: Notification? = null
+    private var activeForegroundServiceTypes: Int = 0
 
     @Volatile
     private var isScreenInteractive = true
@@ -209,6 +212,8 @@ class ReplayRecorderService : Service() {
             .setPriority(NotificationCompat.PRIORITY_LOW)
             .build()
 
+        activeNotification = notification
+
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             val hasMicPermission = androidx.core.content.ContextCompat.checkSelfPermission(
                 this,
@@ -221,6 +226,7 @@ class ReplayRecorderService : Service() {
             }
             try {
                 startForeground(GameReplayApplication.NOTIFICATION_ID_RECORDER, notification, serviceType)
+                activeForegroundServiceTypes = serviceType
             } catch (e: Exception) {
                 Log.w(tag, "startForeground with combined type note (${e.message}), falling back to mediaProjection only")
                 try {
@@ -229,6 +235,7 @@ class ReplayRecorderService : Service() {
                         notification,
                         ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION
                     )
+                    activeForegroundServiceTypes = ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION
                 } catch (e2: Exception) {
                     Log.e(tag, "startForeground fallback failed: ${e2.message}")
                 }
@@ -237,6 +244,28 @@ class ReplayRecorderService : Service() {
             startForeground(GameReplayApplication.NOTIFICATION_ID_RECORDER, notification)
         }
         _serviceStatus.value = _serviceStatus.value.copy(isRunning = true)
+    }
+
+    private fun ensureMicrophoneForegroundTypeIfNeeded() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return
+        if ((activeForegroundServiceTypes and ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE) != 0) return
+
+        val hasMicPermission = androidx.core.content.ContextCompat.checkSelfPermission(
+            this,
+            android.Manifest.permission.RECORD_AUDIO
+        ) == android.content.pm.PackageManager.PERMISSION_GRANTED
+        if (!hasMicPermission) return
+
+        val notification = activeNotification ?: return
+        val combinedType = ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION or
+            ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
+        try {
+            startForeground(GameReplayApplication.NOTIFICATION_ID_RECORDER, notification, combinedType)
+            activeForegroundServiceTypes = combinedType
+            Log.i(tag, "Upgraded foreground service type to include MICROPHONE")
+        } catch (e: Exception) {
+            Log.w(tag, "Could not upgrade foreground service type to include MICROPHONE: ${e.message}")
+        }
     }
 
     private fun computeEffectiveBufferedSeconds(repo: com.example.data.repository.ReplayRepository): Int {
@@ -283,7 +312,8 @@ class ReplayRecorderService : Service() {
                     currentOrientation = telemetry.currentOrientation,
                     activeResolution = telemetry.activeResolution,
                     activeFps = telemetry.activeFps,
-                    compressionRatio = telemetry.compressionRatio
+                    compressionRatio = telemetry.compressionRatio,
+                    isMicSilencedBySystem = telemetry.isMicSilencedBySystem
                 )
             },
             onError = { err ->
@@ -302,6 +332,14 @@ class ReplayRecorderService : Service() {
         )
 
         isInstanceAlive = true
+        ReplayAccessibilityService.setOverlayActive(settings.micAudioEnabled)
+        ReplayAccessibilityService.registerOnConnectedCallback {
+            val latestSettings = repo.settings.value
+            ReplayAccessibilityService.setOverlayActive(latestSettings.micAudioEnabled)
+            if (latestSettings.micAudioEnabled) {
+                recordingEngine?.onAccessibilityBridgeActivated()
+            }
+        }
         recordingEngine?.startRecording(mediaProjection, settings)
         _serviceStatus.value = _serviceStatus.value.copy(isRunning = true, isBuffering = true)
         ReplayTileService.requestTileUpdate(this)
@@ -312,6 +350,10 @@ class ReplayRecorderService : Service() {
                     updatedSettings.bufferDurationSeconds,
                     updatedSettings.maxChunksInRing
                 )
+                if (updatedSettings.micAudioEnabled || updatedSettings.internalAudioEnabled) {
+                    ensureMicrophoneForegroundTypeIfNeeded()
+                }
+                ReplayAccessibilityService.setOverlayActive(updatedSettings.micAudioEnabled)
                 recordingEngine?.updateSettingsLive(updatedSettings)
                 _serviceStatus.value = _serviceStatus.value.copy(
                     bufferedChunkCount = repo.bufferManager.getChunkCount(),
@@ -427,6 +469,8 @@ class ReplayRecorderService : Service() {
 
     private fun stopReplayService() {
         isInstanceAlive = false
+        ReplayAccessibilityService.setOverlayActive(false)
+        ReplayAccessibilityService.registerOnConnectedCallback(null)
         recordingEngine?.stopRecording()
         recordingEngine = null
 
@@ -445,6 +489,9 @@ class ReplayRecorderService : Service() {
             bufferedSeconds = 0,
             bufferedBytes = 0L
         )
+
+        activeNotification = null
+        activeForegroundServiceTypes = 0
 
         try {
             stopForeground(STOP_FOREGROUND_REMOVE)

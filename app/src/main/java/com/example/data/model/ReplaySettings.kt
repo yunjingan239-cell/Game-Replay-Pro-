@@ -19,6 +19,8 @@ data class ReplaySettings(
     val autoStartOnGameLaunch: Boolean = false,
     val internalAudioEnabled: Boolean = true,
     val micAudioEnabled: Boolean = false,
+    val internalAudioVolume: Float = 0.75f,
+    val micAudioGain: Float = 3.0f,
     val floatingButtonEnabled: Boolean = true,
     val floatingButtonOpacity: Float = 0.85f,
     val floatingButtonSizeDp: Int = 48,
@@ -102,6 +104,8 @@ data class ReplaySettings(
         private const val KEY_AUTO_START_GAME = "key_auto_start_game"
         private const val KEY_INTERNAL_AUDIO = "key_internal_audio"
         private const val KEY_MIC_AUDIO = "key_mic_audio"
+        private const val KEY_INTERNAL_AUDIO_VOL = "key_internal_audio_vol"
+        private const val KEY_MIC_AUDIO_GAIN = "key_mic_audio_gain"
         private const val KEY_FLOAT_BTN_ENABLED = "key_float_btn_enabled"
         private const val KEY_FLOAT_BTN_OPACITY = "key_float_btn_opacity"
         private const val KEY_FLOAT_BTN_SIZE = "key_float_btn_size"
@@ -136,6 +140,8 @@ data class ReplaySettings(
                 autoStartOnGameLaunch = prefs.getBoolean(KEY_AUTO_START_GAME, default.autoStartOnGameLaunch),
                 internalAudioEnabled = prefs.getBoolean(KEY_INTERNAL_AUDIO, default.internalAudioEnabled),
                 micAudioEnabled = prefs.getBoolean(KEY_MIC_AUDIO, default.micAudioEnabled),
+                internalAudioVolume = prefs.getFloat(KEY_INTERNAL_AUDIO_VOL, default.internalAudioVolume).coerceIn(0.0f, 1.0f),
+                micAudioGain = prefs.getFloat(KEY_MIC_AUDIO_GAIN, default.micAudioGain).coerceIn(1.0f, 4.5f),
                 floatingButtonEnabled = prefs.getBoolean(KEY_FLOAT_BTN_ENABLED, default.floatingButtonEnabled),
                 floatingButtonOpacity = prefs.getFloat(KEY_FLOAT_BTN_OPACITY, default.floatingButtonOpacity),
                 floatingButtonSizeDp = prefs.getInt(KEY_FLOAT_BTN_SIZE, default.floatingButtonSizeDp),
@@ -171,6 +177,8 @@ data class ReplaySettings(
                 .putBoolean(KEY_AUTO_START_GAME, settings.autoStartOnGameLaunch)
                 .putBoolean(KEY_INTERNAL_AUDIO, settings.internalAudioEnabled)
                 .putBoolean(KEY_MIC_AUDIO, settings.micAudioEnabled)
+                .putFloat(KEY_INTERNAL_AUDIO_VOL, settings.internalAudioVolume.coerceIn(0.0f, 1.0f))
+                .putFloat(KEY_MIC_AUDIO_GAIN, settings.micAudioGain.coerceIn(1.0f, 4.5f))
                 .putBoolean(KEY_FLOAT_BTN_ENABLED, settings.floatingButtonEnabled)
                 .putFloat(KEY_FLOAT_BTN_OPACITY, settings.floatingButtonOpacity)
                 .putInt(KEY_FLOAT_BTN_SIZE, settings.floatingButtonSizeDp)

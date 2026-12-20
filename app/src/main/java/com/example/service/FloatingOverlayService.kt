@@ -513,8 +513,12 @@ fun FloatingReplayOverlay(
                                     fontWeight = FontWeight.Bold
                                 )
                                 Text(
-                                    text = "轻触截取 • 双击音量亦可",
-                                    color = TextMuted,
+                                    text = if (hudStatus.isMicSilencedBySystem) {
+                                        "游戏连麦占用麦克风（仅录内声）"
+                                    } else {
+                                        "轻触截取 • 双击音量亦可"
+                                    },
+                                    color = if (hudStatus.isMicSilencedBySystem) Color(0xFFD46B08) else TextMuted,
                                     fontSize = 10.sp
                                 )
                             }

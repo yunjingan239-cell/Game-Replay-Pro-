@@ -59,6 +59,8 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -77,10 +79,14 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.example.R
 import com.example.data.local.ReplayClip
 import com.example.data.model.ReplaySettings
 import com.example.engine.InstalledGame
+import com.example.service.ReplayAccessibilityService
 import com.example.service.ReplayTileService
 import com.example.ui.components.CyberCard
 import com.example.ui.components.PulsingRadarDot
@@ -121,6 +127,21 @@ fun DashboardScreen(
     onPlayClip: (ReplayClip) -> Unit = {}
 ) {
     val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
+    val isAccessibilityBridgeEnabled by ReplayAccessibilityService.isAccessibilityActive.collectAsState()
+
+    DisposableEffect(lifecycleOwner, context) {
+        ReplayAccessibilityService.refreshStatus(context)
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                ReplayAccessibilityService.refreshStatus(context)
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+        }
+    }
     var showGamePicker by remember { mutableStateOf(false) }
     var gameSearchQuery by remember { mutableStateOf("") }
 
@@ -510,11 +531,80 @@ fun DashboardScreen(
                                 )
                                 Spacer(modifier = Modifier.height(6.dp))
                                 Text(
-                                    text = if (state.isBuffering) "低功耗模式" else "待机中",
-                                    color = if (state.isBuffering) SoftGreen else TextMuted,
+                                    text = when {
+                                        state.isBuffering && state.isMicSilencedBySystem -> "游戏麦占用中"
+                                        state.isBuffering -> "低功耗模式"
+                                        else -> "待机中"
+                                    },
+                                    color = when {
+                                        state.isBuffering && state.isMicSilencedBySystem -> Color(0xFFD46B08)
+                                        state.isBuffering -> SoftGreen
+                                        else -> TextMuted
+                                    },
                                     fontSize = 15.sp,
                                     fontWeight = FontWeight.Bold
                                 )
+                            }
+                        }
+                    }
+
+                    if (state.isBuffering && state.isMicSilencedBySystem) {
+                        Spacer(modifier = Modifier.height(10.dp))
+                        Surface(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(10.dp))
+                                .let { mod ->
+                                    if (!isAccessibilityBridgeEnabled) {
+                                        mod.clickable {
+                                            ReplayAccessibilityService.openAccessibilitySettings(context)
+                                            Toast.makeText(
+                                                context,
+                                                "请开启「Game Replay Pro 连麦收音辅助」以突破连麦单麦限制",
+                                                Toast.LENGTH_LONG
+                                            ).show()
+                                        }
+                                    } else {
+                                        mod
+                                    }
+                                },
+                            shape = RoundedCornerShape(10.dp),
+                            color = Color(0xFFFFF7E6)
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Text(
+                                    text = if (isAccessibilityBridgeEnabled) {
+                                        "检测到游戏连麦切换，正在通过无障碍通道同步恢复自己人声..."
+                                    } else {
+                                        "游戏多人语音占用麦克风，开启「无障碍连麦辅助」即可同步收录自己与队友声"
+                                    },
+                                    color = Color(0xFFD46B08),
+                                    fontSize = 11.sp,
+                                    lineHeight = 16.sp,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                if (!isAccessibilityBridgeEnabled) {
+                                    Spacer(modifier = Modifier.width(8.dp))
+                                    Surface(
+                                        shape = RoundedCornerShape(6.dp),
+                                        color = Color(0xFFD46B08),
+                                        modifier = Modifier.testTag("btn_dashboard_enable_a11y")
+                                    ) {
+                                        Text(
+                                            text = "去开启",
+                                            color = PureWhite,
+                                            fontSize = 11.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                                        )
+                                    }
+                                }
                             }
                         }
                     }

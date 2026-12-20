@@ -151,6 +151,7 @@ fun VideoPlayerDialog(
 
     var mediaPlayer by remember { mutableStateOf<MediaPlayer?>(null) }
     var surfaceRef by remember { mutableStateOf<Surface?>(null) }
+    var activeSurfaceTexture by remember { mutableStateOf<SurfaceTexture?>(null) }
 
     BackHandler {
         if (isFullscreen) {
@@ -374,8 +375,9 @@ fun VideoPlayerDialog(
         }
     }
 
-    val handleSurfaceReady: (Surface) -> Unit = { newSurface ->
+    val handleSurfaceReady: (SurfaceTexture, Surface) -> Unit = { st, newSurface ->
         val oldSurface = surfaceRef
+        activeSurfaceTexture = st
         surfaceRef = newSurface
         try {
             mediaPlayer?.setSurface(newSurface)
@@ -391,6 +393,19 @@ fun VideoPlayerDialog(
             try {
                 oldSurface.release()
             } catch (_: Exception) {}
+        }
+    }
+
+    val handleSurfaceDestroyed: (SurfaceTexture) -> Unit = { st ->
+        if (activeSurfaceTexture === st) {
+            activeSurfaceTexture = null
+            try {
+                mediaPlayer?.setSurface(null)
+            } catch (_: Exception) {}
+            try {
+                surfaceRef?.release()
+            } catch (_: Exception) {}
+            surfaceRef = null
         }
     }
 
@@ -438,6 +453,7 @@ fun VideoPlayerDialog(
                 totalDurationMs = totalDurationMs,
                 seekFeedback = seekFeedback,
                 onSurfaceReady = handleSurfaceReady,
+                onSurfaceDestroyed = handleSurfaceDestroyed,
                 onToggleControls = { isControlsVisible = !isControlsVisible },
                 onTogglePlayPause = { togglePlayPause() },
                 onSeek = { newPos -> performSeek(newPos) },
@@ -788,6 +804,7 @@ fun VideoPlayerDialog(
                             totalDurationMs = totalDurationMs,
                             seekFeedback = seekFeedback,
                             onSurfaceReady = handleSurfaceReady,
+                            onSurfaceDestroyed = handleSurfaceDestroyed,
                             onToggleControls = { isControlsVisible = !isControlsVisible },
                             onTogglePlayPause = { togglePlayPause() },
                             onSeek = { newPos -> performSeek(newPos) },
@@ -971,7 +988,8 @@ private fun VideoPlayerSurface(
     currentPosMs: Int,
     totalDurationMs: Int,
     seekFeedback: Pair<Boolean, String>?,
-    onSurfaceReady: (Surface) -> Unit,
+    onSurfaceReady: (SurfaceTexture, Surface) -> Unit,
+    onSurfaceDestroyed: (SurfaceTexture) -> Unit,
     onToggleControls: () -> Unit,
     onTogglePlayPause: () -> Unit,
     onSeek: (Int) -> Unit,
@@ -1047,7 +1065,7 @@ private fun VideoPlayerSurface(
                                         val vw = (dims?.first as? Int) ?: videoWidthPx
                                         val vh = (dims?.second as? Int) ?: videoHeightPx
                                         applyCenterFitMatrix(this@apply, width, height, vw, vh)
-                                        onSurfaceReady(Surface(st))
+                                        onSurfaceReady(st, Surface(st))
                                     }
 
                                     override fun onSurfaceTextureSizeChanged(st: SurfaceTexture, width: Int, height: Int) {
@@ -1057,13 +1075,17 @@ private fun VideoPlayerSurface(
                                         applyCenterFitMatrix(this@apply, width, height, vw, vh)
                                     }
 
-                                    override fun onSurfaceTextureDestroyed(st: SurfaceTexture): Boolean = true
+                                    override fun onSurfaceTextureDestroyed(st: SurfaceTexture): Boolean {
+                                        onSurfaceDestroyed(st)
+                                        return true
+                                    }
 
                                     override fun onSurfaceTextureUpdated(st: SurfaceTexture) {}
                                 }
                                 if (isAvailable && surfaceTexture != null) {
                                     applyCenterFitMatrix(this, width, height, videoWidthPx, videoHeightPx)
-                                    onSurfaceReady(Surface(surfaceTexture!!))
+                                    val st = surfaceTexture!!
+                                    onSurfaceReady(st, Surface(st))
                                 }
                             }
                         },

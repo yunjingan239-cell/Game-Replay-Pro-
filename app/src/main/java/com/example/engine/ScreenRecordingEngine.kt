@@ -38,7 +38,8 @@ data class EncoderTelemetry(
     val activeFps: Int = 60,
     val compressionRatio: String = "HEVC 原画超清",
     val frameDrops: Int = 0,
-    val isAudioActive: Boolean = true
+    val isAudioActive: Boolean = true,
+    val isMicSilencedBySystem: Boolean = false
 )
 
 /**
@@ -125,6 +126,12 @@ class ScreenRecordingEngine(
     private var displayListener: DisplayManager.DisplayListener? = null
     private var lastReportedLandscape: Boolean? = null
 
+    @Volatile
+    private var isMicSilencedBySystem: Boolean = false
+
+    @Volatile
+    private var latestTelemetry: EncoderTelemetry? = null
+
     fun setScreenInteractive(interactive: Boolean) {
         isScreenInteractive = interactive
     }
@@ -202,18 +209,37 @@ class ScreenRecordingEngine(
             old.hdrEnabled != newSettings.hdrEnabled ||
             old.batterySaverVbr != newSettings.batterySaverVbr
 
+        val needsAudioRebuild = old == null ||
+            old.internalAudioEnabled != newSettings.internalAudioEnabled ||
+            old.micAudioEnabled != newSettings.micAudioEnabled
+
         if (needsEncoderRebuild) {
             val isLandscapeNow = isDeviceInLandscape()
-            handleOrientationFlipped(newSettings, isLandscapeNow)
+            handleOrientationFlipped(newSettings, isLandscapeNow, rebuildAudio = needsAudioRebuild)
+        } else if (needsAudioRebuild) {
+            reconfigureAudioLive(newSettings)
+        } else {
+            audioEngine?.updateMixBalance(newSettings.internalAudioVolume, newSettings.micAudioGain)
+        }
+    }
+
+    fun onAccessibilityBridgeActivated() {
+        if (!isRecording) return
+        backgroundHandler?.post {
+            if (isRecording) {
+                audioEngine?.recoverMicForAccessibilityBridge()
+            }
         }
     }
 
     private fun setupAudioEngine(settings: ReplaySettings) {
         if (!settings.internalAudioEnabled && !settings.micAudioEnabled) {
             isAudioRequested = false
+            updateMicSilencedTelemetry(false)
             return
         }
 
+        isMicSilencedBySystem = false
         audioEngine = AudioRecordingEngine(
             context = context,
             onAudioFormatAvailable = { format ->
@@ -226,12 +252,21 @@ class ScreenRecordingEngine(
                 synchronized(muxerLock) {
                     // Only write audio samples once the chunk's first IDR video keyframe is anchored at t=0
                     if (isMuxerStarted && audioTrackIndex != -1 && currentMuxer != null && chunkVideoSampleCount > 0) {
-                        if (chunkBaseAudioPtsUs == -1L) {
-                            chunkBaseAudioPtsUs = bufferInfo.presentationTimeUs
+                        val baseAudioAnchor = if (chunkBaseAudioPtsUs != -1L) {
+                            chunkBaseAudioPtsUs
+                        } else if (chunkBaseVideoPtsUs != -1L &&
+                            kotlin.math.abs(bufferInfo.presentationTimeUs - chunkBaseVideoPtsUs) < 120_000L
+                        ) {
+                            // Anchor to video t=0 only when both streams are verified on the same clock (<120ms)
+                            chunkBaseVideoPtsUs.also { chunkBaseAudioPtsUs = it }
+                        } else {
+                            bufferInfo.presentationTimeUs.also { chunkBaseAudioPtsUs = it }
                         }
-                        val relativePtsUs = (bufferInfo.presentationTimeUs - chunkBaseAudioPtsUs).coerceAtLeast(0L)
+
+                        val rawRelativePtsUs = bufferInfo.presentationTimeUs - baseAudioAnchor
+                        val relativePtsUs = rawRelativePtsUs.coerceAtLeast(0L)
                         val finalPtsUs = if (chunkAudioSampleCount == 0 || lastChunkAudioPtsUs < 0L) {
-                            0L
+                            relativePtsUs
                         } else {
                             maxOf(lastChunkAudioPtsUs + 100L, relativePtsUs)
                         }
@@ -250,13 +285,28 @@ class ScreenRecordingEngine(
             onError = { err ->
                 Log.w(tag, "Audio engine fallback to video-only: $err")
                 isAudioRequested = false
+                updateMicSilencedTelemetry(false)
                 backgroundHandler?.post {
                     tryStartMuxerIfReady()
                 }
+            },
+            onMicSilencedChanged = { silenced ->
+                updateMicSilencedTelemetry(silenced)
             }
         ).apply {
             start(mediaProjection, settings)
         }
+    }
+
+    private fun updateMicSilencedTelemetry(silenced: Boolean) {
+        isMicSilencedBySystem = silenced
+        val snapshot = latestTelemetry ?: return
+        val updated = snapshot.copy(
+            isAudioActive = (audioEngine != null),
+            isMicSilencedBySystem = silenced
+        )
+        latestTelemetry = updated
+        onTelemetryUpdate(updated)
     }
 
     private fun setupCodecAndVirtualDisplay(settings: ReplaySettings) {
@@ -324,19 +374,20 @@ class ScreenRecordingEngine(
             isLandscape = isLandscape
         )
 
-        onTelemetryUpdate(
-            EncoderTelemetry(
-                encoderName = encoderName,
-                codecMime = if (activeMimeType == MediaFormat.MIMETYPE_VIDEO_HEVC) "HEVC (H.265)" else "AVC (H.264)",
-                isHardwareAccelerated = isHwAccelerated,
-                isHdrActive = isHdrEnabled,
-                currentOrientation = if (isLandscape) "横屏对局 (${currentWidth}x${currentHeight})" else "竖屏 (${currentWidth}x${currentHeight})",
-                activeResolution = "${currentWidth}x${currentHeight}",
-                activeFps = fps,
-                compressionRatio = "${effectiveMbps}Mbps 原画级 (${if (activeMimeType == MediaFormat.MIMETYPE_VIDEO_HEVC) "HEVC" else "AVC"})",
-                isAudioActive = (audioEngine != null)
-            )
+        val telemetrySnapshot = EncoderTelemetry(
+            encoderName = encoderName,
+            codecMime = if (activeMimeType == MediaFormat.MIMETYPE_VIDEO_HEVC) "HEVC (H.265)" else "AVC (H.264)",
+            isHardwareAccelerated = isHwAccelerated,
+            isHdrActive = isHdrEnabled,
+            currentOrientation = if (isLandscape) "横屏对局 (${currentWidth}x${currentHeight})" else "竖屏 (${currentWidth}x${currentHeight})",
+            activeResolution = "${currentWidth}x${currentHeight}",
+            activeFps = fps,
+            compressionRatio = "${effectiveMbps}Mbps 原画级 (${if (activeMimeType == MediaFormat.MIMETYPE_VIDEO_HEVC) "HEVC" else "AVC"})",
+            isAudioActive = (audioEngine != null),
+            isMicSilencedBySystem = isMicSilencedBySystem
         )
+        latestTelemetry = telemetrySnapshot
+        onTelemetryUpdate(telemetrySnapshot)
 
         prepareNewChunkMuxer()
 
@@ -629,7 +680,61 @@ class ScreenRecordingEngine(
         }
     }
 
-    private fun handleOrientationFlipped(settings: ReplaySettings, isLandscapeNow: Boolean) {
+    private fun reconfigureAudioLive(settings: ReplaySettings) {
+        backgroundHandler?.post {
+            if (!isRecording) return@post
+            try {
+                Log.i(
+                    tag,
+                    "Live reconfiguring audio engine (internal=${settings.internalAudioEnabled}, mic=${settings.micAudioEnabled})"
+                )
+
+                // 1. Drain and finalize active chunk cleanly before audio track layout changes
+                drainAvailableEncoderOutputLocked()
+                val completedFile = currentChunkFile
+                val durationMs = (System.currentTimeMillis() - chunkStartTime).coerceAtLeast(500L)
+                val hadValidVideoSamples = closeCurrentMuxerSafely(durationMs)
+
+                if (hadValidVideoSamples && completedFile != null && completedFile.exists() && completedFile.length() > 0) {
+                    bufferManager.onChunkFinished(
+                        completedFile,
+                        durationMs,
+                        settings.maxChunksInRing,
+                        settings.bufferDurationSeconds
+                    )
+                    onChunkSaved(completedFile, durationMs)
+                } else {
+                    try {
+                        completedFile?.delete()
+                    } catch (_: Exception) {}
+                }
+
+                // 2. Stop previous audio engine and reset cached audio format
+                try {
+                    audioEngine?.stop()
+                } catch (_: Exception) {}
+                audioEngine = null
+                cachedAudioOutputFormat = null
+                pendingChunkRotation = false
+
+                // 3. Start updated audio engine (internal, mic, dual-mix, or silent video-only)
+                isAudioRequested = (settings.internalAudioEnabled || settings.micAudioEnabled)
+                setupAudioEngine(settings)
+
+                // 4. Open fresh chunk muxer and anchor it on an immediate IDR keyframe
+                prepareNewChunkMuxer()
+                requestInstantSyncFrame()
+            } catch (e: Exception) {
+                Log.e(tag, "Failed to reconfigure audio engine live", e)
+            }
+        }
+    }
+
+    private fun handleOrientationFlipped(
+        settings: ReplaySettings,
+        isLandscapeNow: Boolean,
+        rebuildAudio: Boolean = false
+    ) {
         backgroundHandler?.post {
             if (!isRecording) return@post
             try {
@@ -675,6 +780,16 @@ class ScreenRecordingEngine(
 
                 cachedVideoOutputFormat = null
                 pendingChunkRotation = false
+
+                if (rebuildAudio) {
+                    try {
+                        audioEngine?.stop()
+                    } catch (_: Exception) {}
+                    audioEngine = null
+                    cachedAudioOutputFormat = null
+                    isAudioRequested = (settings.internalAudioEnabled || settings.micAudioEnabled)
+                    setupAudioEngine(settings)
+                }
 
                 // 3. Reconfigure encoder and resize existing VirtualDisplay
                 setupCodecAndVirtualDisplay(settings)
@@ -755,6 +870,9 @@ class ScreenRecordingEngine(
                 }
                 muxer.start()
                 isMuxerStarted = true
+                if (chunkVideoSampleCount == 0) {
+                    requestInstantSyncFrame()
+                }
                 Log.d(tag, "Muxer primed (videoTrack=$videoTrackIndex, audioTrack=$audioTrackIndex, waitedMs=$waitedMs)")
             }
         }
@@ -1089,6 +1207,8 @@ class ScreenRecordingEngine(
         chunkRotationJob?.cancel()
         chunkRotationJob = null
 
+        isMicSilencedBySystem = false
+        latestTelemetry = null
         try {
             audioEngine?.stop()
             audioEngine = null
