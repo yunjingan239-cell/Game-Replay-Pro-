@@ -2,47 +2,57 @@ package com.example.ui.theme
 
 import androidx.compose.ui.graphics.Color
 
-// Clean Light & Blue Theme Palette
+// Replay surfaces and ink
 val PureWhite = Color(0xFFFFFFFF)
-val AppBackground = Color(0xFFF5F7FA)
-val AppBackgroundGradientTop = Color(0xFFEEF4FF)
+val AppBackground = Color(0xFFF4F7FB)
+val AppBackgroundGradientTop = Color(0xFFDFEEFF)
 val CardBackground = Color(0xFFFFFFFF)
 val CardElevated = Color(0xFFFFFFFF)
-val SubtleSurface = Color(0xFFF7F9FC)
+val SubtleSurface = Color(0xFFEFF3F9)
 
-// Brand Primary Blue
-val PrimaryBlue = Color(0xFF2B6FF7)
-val PrimaryBlueDark = Color(0xFF1A56DB)
-val PrimaryBlueLight = Color(0xFFEBF2FF)
-val PrimaryBlueHover = Color(0xFF4785FF)
+// Solid actions and selection states
+val PrimaryAction = Color(0xFF1C2F4C)
+val Accent = Color(0xFF1967CC)
+val AccentDark = Color(0xFF104D9E)
+val AccentTint = Color(0xFFE4F0FF)
+val AccentOnDark = Color(0xFF99D2FF)
+
+// Shared sliding selection in the dock and settings
+val SelectionBlue = Color(0xFF105ED0)
+val SelectionFill = Color(0xFFD9EBFF)
+val SelectionEdge = Color(0xFFB6D7FF)
+val DockInactive = Color(0xFF586B84)
+val PlayerSurface = Color(0xFF101C2E)
+val PlayerControl = Color(0xFF25344A)
+val PlayerCaption = Color(0xFFC4D3E7)
 
 // Typography Colors
-val TextTitle = Color(0xFF1A2130)
-val TextBody = Color(0xFF4A5568)
-val TextMuted = Color(0xFF8792A2)
-val TextLight = Color(0xFFA0AEC0)
+val TextTitle = Color(0xFF14243E)
+val TextBody = Color(0xFF3B4C65)
+val TextMuted = Color(0xFF5F7088)
+val TextLight = Color(0xFF738398)
 
 // Borders & Dividers
-val BorderSubtle = Color(0xFFE8EEF5)
-val BorderMedium = Color(0xFFD5E0EE)
-val ShadowAmbient = Color(0x0D1A2130)
+val BorderSubtle = Color(0xFFE5EBF3)
+val BorderMedium = Color(0xFFCCD8E7)
+val ShadowAmbient = Color(0x14132A5D)
 
-// Accent Status Colors (for the 2x2 Quick Feature Cards & Status Badges)
-val SoftGreen = Color(0xFF22C55E)
-val SoftGreenBg = Color(0xFFECFDF5)
-val SoftGreenBorder = Color(0xFFBBF7D0)
+// Status and shortcut accents
+val SoftGreen = Color(0xFF007A63)
+val SoftGreenBg = Color(0xFFE0F8EF)
+val SoftGreenBorder = Color(0xFFB7EBD9)
 
-val SoftPurple = Color(0xFF7C4DFF)
-val SoftPurpleBg = Color(0xFFF3EEFF)
+val SoftPurple = Color(0xFF7154DB)
+val SoftPurpleBg = Color(0xFFF1EAFF)
 
-val SoftOrange = Color(0xFFF59E0B)
-val SoftOrangeBg = Color(0xFFFFF5EB)
+val SoftOrange = Color(0xFFAB5405)
+val SoftOrangeBg = Color(0xFFFFF1DC)
 
-val SoftRed = Color(0xFFEF4444)
-val SoftRedBg = Color(0xFFFEF2F2)
+val SoftRed = Color(0xFFCD3349)
+val SoftRedBg = Color(0xFFFFEBEF)
 
 // Legacy aliases
-val ElectricCyan = PrimaryBlue
+val ElectricCyan = Accent
 val CyberBlack = TextTitle
 val CyberSurfaceDark = AppBackground
 val CyberSurfaceCard = CardBackground

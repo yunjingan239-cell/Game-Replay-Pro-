@@ -3,7 +3,6 @@ package com.example.ui.screens
 import android.app.Activity
 import android.content.Context
 import android.content.ContextWrapper
-import android.content.Intent
 import android.content.pm.ActivityInfo
 import android.graphics.Matrix
 import android.graphics.SurfaceTexture
@@ -14,41 +13,40 @@ import android.os.Build
 import android.view.Surface
 import android.view.TextureView
 import android.view.ViewGroup
-import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
-import androidx.compose.animation.scaleIn
-import androidx.compose.animation.scaleOut
-import androidx.compose.foundation.BorderStroke
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
-import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.VolumeOff
+import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.Check
-import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.FastForward
 import androidx.compose.material.icons.filled.FastRewind
@@ -58,16 +56,9 @@ import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Replay
 import androidx.compose.material.icons.filled.Share
-import androidx.compose.material.icons.filled.VolumeOff
-import androidx.compose.material.icons.filled.VolumeUp
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.Slider
-import androidx.compose.material3.SliderDefaults
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -77,54 +68,68 @@ import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalAccessibilityManager
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.onClick
+import androidx.compose.ui.semantics.paneTitle
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
-import androidx.core.content.FileProvider
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
-import com.example.data.local.ReplayClip
-import com.example.ui.theme.BorderSubtle
-import com.example.ui.theme.PrimaryBlue
+import com.example.ui.components.ReplaySlider
+import com.example.ui.theme.AccentOnDark
+import com.example.ui.theme.PlayerCaption
+import com.example.ui.theme.PlayerSurface
 import com.example.ui.theme.PureWhite
-import com.example.ui.theme.SoftGreen
-import com.example.ui.theme.SoftRed
-import com.example.ui.theme.SubtleSurface
-import com.example.ui.theme.TextBody
-import com.example.ui.theme.TextMuted
-import com.example.ui.theme.TextTitle
 import com.example.util.MediaExportHelper
-import com.example.util.VideoThumbnailView
-import kotlinx.coroutines.delay
 import java.io.File
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 private data class VideoDisplayMeta(
-    val displayWidth: Int,
-    val displayHeight: Int,
-    val rotation: Int,
-    val aspectRatio: Float
-)
+    val rawWidth: Int,
+    val rawHeight: Int,
+    val rotation: Int = 0
+) {
+    private val swap = rotation == 90 || rotation == 270
+    val displayWidth = if (swap) rawHeight else rawWidth
+    val displayHeight = if (swap) rawWidth else rawHeight
+    val aspectRatio = (displayWidth.toFloat() / displayHeight).coerceIn(0.35f, 3.0f)
+}
 
 @Composable
-fun VideoPlayerDialog(
-    clip: ReplayClip,
+internal fun VideoPlayerDialog(
+    preview: VideoPreview,
     onDismiss: () -> Unit,
-    onToggleFavorite: ((ReplayClip) -> Unit)? = null
+    saving: Boolean,
+    onSaveToGallery: ((Boolean) -> Unit) -> Unit
 ) {
+    val clip = preview.clip
+    val motion = rememberPreviewMotion(preview, onDismiss)
     val context = LocalContext.current
+    val sharingScope = rememberCoroutineScope()
     val activity = remember(context) { context.findActivity() }
     val videoFile = remember(clip.filePath) { File(clip.filePath) }
 
@@ -141,66 +146,66 @@ fun VideoPlayerDialog(
     var isMuted by remember { mutableStateOf(false) }
     var seekFeedback by remember { mutableStateOf<Pair<Boolean, String>?>(null) }
 
-    val initialMeta = remember(videoFile.absolutePath, clip.resolution) {
-        extractVideoDisplayMetadata(videoFile, clip.resolution)
+    // Show the stored dimensions immediately. Read rotation and probe the file once per clip.
+    val fallback = remember(clip.resolution) {
+        val (width, height) = parseResolutionDimensions(clip.resolution)
+        VideoDisplayMeta(width, height)
     }
-    val videoRotation by remember { mutableIntStateOf(initialMeta.rotation) }
-    var videoWidthPx by remember { mutableIntStateOf(initialMeta.displayWidth) }
-    var videoHeightPx by remember { mutableIntStateOf(initialMeta.displayHeight) }
-    var videoAspectRatio by remember { mutableFloatStateOf(initialMeta.aspectRatio) }
+    var metadata by remember(videoFile, fallback) { mutableStateOf<VideoDisplayMeta?>(null) }
+    LaunchedEffect(videoFile, fallback) {
+        metadata = withContext(Dispatchers.IO) { extractVideoDisplayMetadata(videoFile, fallback) }
+    }
+    val fileAvailable = metadata != null && motion.decoderEnabled
+    val dimensions = metadata ?: fallback
+    val videoWidthPx = dimensions.displayWidth
+    val videoHeightPx = dimensions.displayHeight
+    val videoAspectRatio = dimensions.aspectRatio
 
     var mediaPlayer by remember { mutableStateOf<MediaPlayer?>(null) }
     var surfaceRef by remember { mutableStateOf<Surface?>(null) }
     var activeSurfaceTexture by remember { mutableStateOf<SurfaceTexture?>(null) }
 
-    BackHandler {
-        if (isFullscreen) {
-            isFullscreen = false
-        } else {
-            onDismiss()
-        }
+    // Keep the previous system bar appearance and user orientation when leaving the viewer.
+    val originalOrientation = remember(activity) { activity?.requestedOrientation }
+    val bars = remember(activity) {
+        activity?.window?.let { WindowCompat.getInsetsController(it, it.decorView) }
     }
-
-    // Manage screen orientation and system bars for Fullscreen vs Modal Dialog Card mode
-    DisposableEffect(isFullscreen, videoAspectRatio) {
-        val window = activity?.window
-        val insetsController = if (window != null) {
-            WindowCompat.getInsetsController(window, window.decorView)
-        } else {
-            null
-        }
-
-        if (isFullscreen) {
-            isControlsVisible = true
-            if (videoAspectRatio > 1.0f) {
-                activity?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
-            } else {
-                activity?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
-            }
-            insetsController?.let { controller ->
-                controller.systemBarsBehavior =
-                    WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
-                controller.hide(WindowInsetsCompat.Type.systemBars())
-            }
-        } else {
-            activity?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
-            insetsController?.show(WindowInsetsCompat.Type.systemBars())
-        }
-
-        onDispose {}
-    }
-
-    DisposableEffect(Unit) {
+    DisposableEffect(bars, activity) {
+        val lightStatus = bars?.isAppearanceLightStatusBars
+        val lightNavigation = bars?.isAppearanceLightNavigationBars
+        val behavior = bars?.systemBarsBehavior
+        bars?.isAppearanceLightStatusBars = false
+        bars?.isAppearanceLightNavigationBars = false
         onDispose {
-            val window = activity?.window
-            if (window != null) {
-                WindowCompat.getInsetsController(window, window.decorView)
-                    .show(WindowInsetsCompat.Type.systemBars())
-            }
-            activity?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
-            activity?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+            bars?.show(WindowInsetsCompat.Type.systemBars())
+            if (lightStatus != null) bars?.isAppearanceLightStatusBars = lightStatus
+            if (lightNavigation != null) bars?.isAppearanceLightNavigationBars = lightNavigation
+            if (behavior != null) bars?.systemBarsBehavior = behavior
+            if (originalOrientation != null) activity?.requestedOrientation = originalOrientation
         }
     }
+
+    LaunchedEffect(isFullscreen, videoAspectRatio > 1f) {
+        isControlsVisible = true
+        if (isFullscreen) {
+            activity?.requestedOrientation = if (videoAspectRatio > 1f) {
+                ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+            } else {
+                ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+            }
+            bars?.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+            bars?.hide(WindowInsetsCompat.Type.systemBars())
+        } else {
+            if (originalOrientation != null) activity?.requestedOrientation = originalOrientation
+            bars?.show(WindowInsetsCompat.Type.systemBars())
+        }
+    }
+
+    fun back() {
+        if (isFullscreen) isFullscreen = false else motion.close()
+    }
+
+    BackHandler { back() }
 
     fun performSeek(targetMs: Int) {
         val mp = mediaPlayer ?: return
@@ -245,35 +250,21 @@ fun VideoPlayerDialog(
     }
 
     fun saveClipToGallery() {
-        val result = MediaExportHelper.saveVideoToGallery(
-            context = context,
-            videoFile = videoFile,
-            title = clip.title
-        )
-        if (result.isSuccess) {
-            isSavedToGallery = true
-            Toast.makeText(context, "已成功保存到系统相册 (Movies/GameReplayPro)", Toast.LENGTH_SHORT).show()
-        } else {
-            Toast.makeText(
-                context,
-                "保存失败: ${result.exceptionOrNull()?.localizedMessage ?: "文件不可用"}",
-                Toast.LENGTH_SHORT
-            ).show()
-        }
+        onSaveToGallery { success -> isSavedToGallery = success }
+    }
+
+    fun shareVideo() {
+        sharingScope.launch { MediaExportHelper.shareVideos(context, listOf(clip)) }
     }
 
     fun updateVideoDimensions(rawW: Int, rawH: Int) {
         if (rawW <= 0 || rawH <= 0) return
-        val dispW = if (videoRotation == 90 || videoRotation == 270) rawH else rawW
-        val dispH = if (videoRotation == 90 || videoRotation == 270) rawW else rawH
-        videoWidthPx = dispW
-        videoHeightPx = dispH
-        videoAspectRatio = (dispW.toFloat() / dispH.toFloat()).coerceIn(0.35f, 3.0f)
+        metadata = dimensions.copy(rawWidth = rawW, rawHeight = rawH)
     }
 
-    // Initialize MediaPlayer
-    DisposableEffect(videoFile.absolutePath) {
-        if (!videoFile.exists()) {
+    // Decoder size changes must not recreate the player.
+    DisposableEffect(videoFile, fileAvailable) {
+        if (!fileAvailable) {
             onDispose {}
         } else {
             val mp = MediaPlayer().apply {
@@ -360,10 +351,13 @@ fun VideoPlayerDialog(
         }
     }
 
-    // Auto-hide controls after 3.2 seconds during playback
-    LaunchedEffect(isControlsVisible, isPlaying, isDragging, isFullscreen) {
-        if (isControlsVisible && isPlaying && !isDragging) {
-            delay(3200)
+    val controlsTimeout = LocalAccessibilityManager.current?.calculateRecommendedTimeoutMillis(
+        originalTimeoutMillis = 3200L, containsIcons = true, containsText = true, containsControls = true
+    ) ?: 3200L
+    var actionCount by remember { mutableIntStateOf(0) }
+    LaunchedEffect(isControlsVisible, isPlaying, isPrepared, isDragging, isFullscreen, actionCount) {
+        if (isControlsVisible && isPlaying && isPrepared && !isDragging) {
+            delay(controlsTimeout)
             isControlsVisible = false
         }
     }
@@ -421,554 +415,209 @@ fun VideoPlayerDialog(
         "${clip.title}.mp4"
     }
 
-    val displayPos = if (isDragging) dragProgressMs.toInt() else currentPosMs
-    val currentSliderVal = if (isDragging) dragProgressMs else currentPosMs.toFloat()
-    val maxSliderVal = totalDurationMs.toFloat().coerceAtLeast(1f)
-    val safeSliderVal = currentSliderVal.coerceIn(0f, maxSliderVal)
+    fun skip(forward: Boolean) {
+        if (!isPrepared) return
+        actionCount++
+        performSeek(currentPosMs + if (forward) 5000 else -5000)
+        seekFeedback = Pair(!forward, if (forward) "+5s" else "−5s")
+    }
 
-    if (isFullscreen) {
-        // FULLSCREEN PLAYBACK MODE (matches c39a96c1d3d8dcc92d9129f18987ddcd_82ce135c.jpg)
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .background(Color.Black)
-                .clickable(
-                    interactionSource = remember { MutableInteractionSource() },
-                    indication = null
-                ) {
-                    isControlsVisible = !isControlsVisible
-                },
-            contentAlignment = Alignment.Center
+    val showControls = motion.decoderEnabled && (isControlsVisible || !isPlaying)
+    val compact = LocalConfiguration.current.screenHeightDp < 480
+    val safeInsets = if (isFullscreen) WindowInsets.displayCutout else WindowInsets.safeDrawing
+
+    Box(
+        Modifier.fillMaxSize().semantics { paneTitle = "视频播放" }
+            .graphicsLayer { alpha = if (motion.origin == null) motion.progress.value else 1f }
+    ) {
+        Box(Modifier.fillMaxSize().graphicsLayer {
+            alpha = .52f * motion.progress.value * (1f - motion.pull / 360.dp.toPx()).coerceIn(0f, 1f)
+        }.background(Color.Black))
+        // Resize the same TextureView in place. Entering fullscreen must not detach playback.
+        VideoPlayerSurface(
+            motion = motion, fileAvailable = fileAvailable,
+            videoAspectRatio = videoAspectRatio, videoWidthPx = videoWidthPx, videoHeightPx = videoHeightPx,
+            seekFeedback = seekFeedback,
+            onSurfaceReady = handleSurfaceReady, onSurfaceDestroyed = handleSurfaceDestroyed,
+            onToggleControls = { isControlsVisible = !isControlsVisible }, onSkip = ::skip,
+            modifier = Modifier.fillMaxSize().pullToClose(motion, enabled = !isDragging)
+                .sharedVideoFrame(motion)
+                .background(Brush.verticalGradient(listOf(Color(0xFF101824), Color.Black, Color(0xFF080C13))))
+                .then(if (isFullscreen) Modifier else Modifier.windowInsetsPadding(safeInsets))
+        )
+
+        AnimatedVisibility(
+            visible = showControls, modifier = Modifier.align(Alignment.TopCenter).previewControls(motion),
+            enter = fadeIn(tween(170)) + slideInVertically(tween(215)) { -it / 4 },
+            exit = fadeOut(tween(155)) + slideOutVertically(tween(190)) { -it / 4 }
         ) {
-            VideoPlayerSurface(
-                clip = clip,
-                videoFile = videoFile,
-                videoAspectRatio = videoAspectRatio,
-                videoWidthPx = videoWidthPx,
-                videoHeightPx = videoHeightPx,
-                isPrepared = isPrepared,
-                isPlaying = isPlaying,
-                isControlsVisible = isControlsVisible,
-                currentPosMs = currentPosMs,
-                totalDurationMs = totalDurationMs,
-                seekFeedback = seekFeedback,
-                onSurfaceReady = handleSurfaceReady,
-                onSurfaceDestroyed = handleSurfaceDestroyed,
-                onToggleControls = { isControlsVisible = !isControlsVisible },
-                onTogglePlayPause = { togglePlayPause() },
-                onSeek = { newPos -> performSeek(newPos) },
-                onSeekFeedback = { isLeft, label -> seekFeedback = Pair(isLeft, label) },
-                modifier = Modifier.fillMaxSize()
-            )
-
-            // Fullscreen Top Bar
-            AnimatedVisibility(
-                visible = isControlsVisible || !isPlaying,
-                enter = fadeIn(),
-                exit = fadeOut(),
-                modifier = Modifier.align(Alignment.TopCenter)
+            Row(
+                modifier = Modifier.fillMaxWidth().background(
+                    // Keep the scrim opaque behind both lines, even over a bright recorded status bar.
+                    Brush.verticalGradient(
+                        0f to Color(0xF9080D15),
+                        .56f to Color(0xE6080D15),
+                        .72f to Color(0xD4080D15),
+                        1f to Color(0x00080D15)
+                    )
+                ).windowInsetsPadding(safeInsets.only(WindowInsetsSides.Horizontal + WindowInsetsSides.Top))
+                    .padding(start = 4.dp, end = 6.dp, top = if (compact) 0.dp else 8.dp, bottom = 30.dp),
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .background(
-                            Brush.verticalGradient(
-                                colors = listOf(
-                                    Color.Black.copy(alpha = 0.75f),
-                                    Color.Transparent
-                                )
-                            )
-                        )
-                        .padding(horizontal = 20.dp, vertical = 14.dp)
-                        .clickable(
-                            interactionSource = remember { MutableInteractionSource() },
-                            indication = null
-                        ) {},
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
+                IconButton(onClick = ::back, modifier = Modifier.testTag("player_close_btn")) {
+                    Icon(
+                        Icons.AutoMirrored.Filled.ArrowBack, if (isFullscreen) "退出全屏" else "关闭",
+                        tint = PureWhite
+                    )
+                }
+                Column(
+                    Modifier.weight(1f).padding(horizontal = 5.dp), verticalArrangement = Arrangement.spacedBy(2.dp)
                 ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        modifier = Modifier.weight(1f)
+                    Text(
+                        displayTitle, color = PureWhite, fontSize = 15.sp, lineHeight = 21.sp,
+                        fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        "${clip.gameName}  ·  ${clip.resolution.replace('x', '×')}  ·  $displayDurationSec 秒",
+                        color = PlayerCaption, fontSize = 12.sp, lineHeight = 16.sp,
+                        maxLines = 1, overflow = TextOverflow.Ellipsis
+                    )
+                }
+                if (!clip.isTrashed) {
+                    IconButton(
+                        onClick = { actionCount++; saveClipToGallery() }, enabled = !saving,
+                        modifier = Modifier.testTag("save_to_gallery_btn")
                     ) {
-                        IconButton(
-                            onClick = { isFullscreen = false },
-                            modifier = Modifier
-                                .size(38.dp)
-                                .clip(CircleShape)
-                                .background(Color.Black.copy(alpha = 0.45f))
-                        ) {
+                        if (saving) {
+                            CircularProgressIndicator(
+                                Modifier.size(20.dp), color = AccentOnDark, strokeWidth = 2.dp
+                            )
+                        } else {
                             Icon(
-                                imageVector = Icons.AutoMirrored.Filled.ArrowBack,
-                                contentDescription = "退出全屏",
-                                tint = PureWhite,
-                                modifier = Modifier.size(20.dp)
+                                if (isSavedToGallery) Icons.Filled.Check else Icons.Filled.Download,
+                                if (isSavedToGallery) "已保存" else "存相册",
+                                tint = if (isSavedToGallery) AccentOnDark else PureWhite
                             )
-                        }
-                        Spacer(modifier = Modifier.width(12.dp))
-                        Column {
-                            Text(
-                                text = displayTitle,
-                                color = PureWhite,
-                                fontSize = 15.sp,
-                                fontWeight = FontWeight.Bold,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                            Text(
-                                text = "${clip.gameName} • ${clip.resolution} • ${displayDurationSec}秒",
-                                color = PureWhite.copy(alpha = 0.75f),
-                                fontSize = 12.sp
-                            )
-                        }
-                    }
-
-                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                        Surface(
-                            shape = RoundedCornerShape(10.dp),
-                            color = PrimaryBlue,
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(10.dp))
-                                .clickable { saveClipToGallery() }
-                        ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Icon(
-                                    imageVector = if (isSavedToGallery) Icons.Default.Check else Icons.Default.Download,
-                                    contentDescription = "保存相册",
-                                    tint = PureWhite,
-                                    modifier = Modifier.size(15.dp)
-                                )
-                                Spacer(modifier = Modifier.width(4.dp))
-                                Text(
-                                    text = if (isSavedToGallery) "已存相册" else "保存相册",
-                                    color = PureWhite,
-                                    fontSize = 12.sp,
-                                    fontWeight = FontWeight.Bold
-                                )
-                            }
-                        }
-
-                        Surface(
-                            shape = RoundedCornerShape(10.dp),
-                            color = Color.Black.copy(alpha = 0.55f),
-                            border = BorderStroke(1.dp, Color.White.copy(alpha = 0.25f)),
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(10.dp))
-                                .clickable { shareVideo(context, videoFile) }
-                        ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Default.Share,
-                                    contentDescription = "分享",
-                                    tint = PureWhite,
-                                    modifier = Modifier.size(15.dp)
-                                )
-                                Spacer(modifier = Modifier.width(4.dp))
-                                Text(
-                                    text = "分享",
-                                    color = PureWhite,
-                                    fontSize = 12.sp,
-                                    fontWeight = FontWeight.Bold
-                                )
-                            }
                         }
                     }
                 }
-            }
-
-            // Fullscreen Bottom Control Bar
-            AnimatedVisibility(
-                visible = isControlsVisible || !isPlaying,
-                enter = fadeIn(),
-                exit = fadeOut(),
-                modifier = Modifier.align(Alignment.BottomCenter)
-            ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .background(
-                            Brush.verticalGradient(
-                                colors = listOf(
-                                    Color.Transparent,
-                                    Color.Black.copy(alpha = 0.80f)
-                                )
-                            )
-                        )
-                        .padding(horizontal = 20.dp, vertical = 12.dp)
-                        .clickable(
-                            interactionSource = remember { MutableInteractionSource() },
-                            indication = null
-                        ) {},
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    IconButton(
-                        onClick = { togglePlayPause() },
-                        modifier = Modifier.size(36.dp)
-                    ) {
-                        Icon(
-                            imageVector = if (isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
-                            contentDescription = if (isPlaying) "暂停" else "播放",
-                            tint = PureWhite,
-                            modifier = Modifier.size(22.dp)
-                        )
-                    }
-
-                    IconButton(
-                        onClick = { performSeek(0) },
-                        modifier = Modifier.size(32.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.Replay,
-                            contentDescription = "重播",
-                            tint = PureWhite.copy(alpha = 0.85f),
-                            modifier = Modifier.size(18.dp)
-                        )
-                    }
-
-                    Text(
-                        text = "${formatDurationMs(displayPos)} / ${formatDurationMs(totalDurationMs)}",
-                        color = PureWhite,
-                        fontSize = 12.sp,
-                        fontFamily = FontFamily.Monospace,
-                        fontWeight = FontWeight.SemiBold
-                    )
-
-                    Slider(
-                        value = safeSliderVal,
-                        onValueChange = { newValue ->
-                            isDragging = true
-                            dragProgressMs = newValue
-                        },
-                        onValueChangeFinished = {
-                            isDragging = false
-                            performSeek(dragProgressMs.toInt())
-                        },
-                        valueRange = 0f..maxSliderVal,
-                        colors = SliderDefaults.colors(
-                            thumbColor = PureWhite,
-                            activeTrackColor = PrimaryBlue,
-                            inactiveTrackColor = Color.White.copy(alpha = 0.3f)
-                        ),
-                        modifier = Modifier
-                            .weight(1f)
-                            .height(28.dp)
-                    )
-
-                    IconButton(
-                        onClick = { toggleMute() },
-                        modifier = Modifier.size(32.dp)
-                    ) {
-                        Icon(
-                            imageVector = if (isMuted) Icons.Default.VolumeOff else Icons.Default.VolumeUp,
-                            contentDescription = "静音切换",
-                            tint = if (isMuted) SoftRed else PureWhite,
-                            modifier = Modifier.size(18.dp)
-                        )
-                    }
-
-                    IconButton(
-                        onClick = { isFullscreen = false },
-                        modifier = Modifier.size(36.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.FullscreenExit,
-                            contentDescription = "退出全屏",
-                            tint = PureWhite,
-                            modifier = Modifier.size(22.dp)
-                        )
-                    }
+                IconButton(onClick = ::shareVideo, modifier = Modifier.testTag("share_replay_btn")) {
+                    Icon(Icons.Filled.Share, "分享", tint = PureWhite, modifier = Modifier.size(22.dp))
                 }
             }
         }
-    } else {
-        // PORTRAIT WHITE ROUNDED MODAL CARD MODE (matches 338a58874e99e5b28bce2bc3827e7333_dc476c85.jpg & b19268051063c906a296d6c36182cf2b_bf87777f.jpg)
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .background(Color.Black.copy(alpha = 0.55f))
-                .clickable(
-                    interactionSource = remember { MutableInteractionSource() },
-                    indication = null
-                ) {
-                    onDismiss()
-                }
-                .padding(horizontal = 16.dp, vertical = 24.dp),
-            contentAlignment = Alignment.Center
+
+        AnimatedVisibility(
+            visible = showControls, modifier = Modifier.align(Alignment.BottomCenter).previewControls(motion),
+            enter = fadeIn(tween(170)) + slideInVertically(tween(215)) { it / 4 },
+            exit = fadeOut(tween(155)) + slideOutVertically(tween(190)) { it / 4 }
         ) {
-            Surface(
-                shape = RoundedCornerShape(24.dp),
-                color = PureWhite,
-                shadowElevation = 16.dp,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clickable(
-                        interactionSource = remember { MutableInteractionSource() },
-                        indication = null
-                    ) {}
+            Box(
+                Modifier.fillMaxWidth().background(
+                    Brush.verticalGradient(
+                        0f to Color(0x00050910),
+                        .26f to Color(0xD9050910),
+                        .60f to Color(0xED050910),
+                        1f to Color(0xFA050910)
+                    )
+                ).windowInsetsPadding(safeInsets.only(WindowInsetsSides.Horizontal + WindowInsetsSides.Bottom))
+                    .padding(top = 28.dp, bottom = if (compact) 4.dp else 14.dp),
+                contentAlignment = Alignment.Center
             ) {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(18.dp)
+                // Reading the clock here limits progress updates to the visible timeline.
+                val position = if (isDragging) dragProgressMs.toInt() else currentPosMs
+                PlaybackControls(
+                    position = position, duration = totalDurationMs,
+                    onDrag = { isDragging = true; dragProgressMs = it },
+                    onDragFinished = {
+                        isDragging = false
+                        performSeek(dragProgressMs.toInt())
+                    },
+                    playing = isPlaying, muted = isMuted, fullscreen = isFullscreen,
+                    onPlayPause = ::togglePlayPause,
+                    onSkip = ::skip,
+                    onReplay = { actionCount++; performSeek(0) },
+                    onMute = { actionCount++; toggleMute() },
+                    onFullscreen = { isFullscreen = !isFullscreen }
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun PlaybackControls(
+    position: Int,
+    duration: Int,
+    onDrag: (Float) -> Unit,
+    onDragFinished: () -> Unit,
+    playing: Boolean,
+    muted: Boolean,
+    fullscreen: Boolean,
+    onPlayPause: () -> Unit,
+    onSkip: (Boolean) -> Unit,
+    onReplay: () -> Unit,
+    onMute: () -> Unit,
+    onFullscreen: () -> Unit
+) {
+    BoxWithConstraints(Modifier.widthIn(max = 820.dp).fillMaxWidth()) {
+        val outer = ((maxWidth - 288.dp) / 2).coerceIn(0.dp, 16.dp)
+        val buttonSize = ((maxWidth - outer * 2) / 6).coerceAtMost(48.dp)
+        val button = Modifier.size(buttonSize)
+        Column(Modifier.fillMaxWidth().padding(horizontal = outer)) {
+            Row(
+                Modifier.padding(horizontal = 6.dp),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    remember(position / 1000) { formatDurationMs(position) },
+                    color = PureWhite, fontSize = 12.sp, maxLines = 1,
+                    fontFamily = FontFamily.Monospace, fontWeight = FontWeight.SemiBold
+                )
+                ReplaySlider(
+                    value = position.coerceIn(0, duration).toFloat(), onValueChange = onDrag,
+                    onValueChangeFinished = onDragFinished, valueRange = 0f..duration.toFloat().coerceAtLeast(1f),
+                    modifier = Modifier.weight(1f), inverse = true
+                )
+                Text(
+                    remember(duration / 1000) { formatDurationMs(duration) },
+                    color = PlayerCaption, fontSize = 12.sp, fontFamily = FontFamily.Monospace, maxLines = 1
+                )
+            }
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                IconButton(
+                    onClick = onPlayPause,
+                    modifier = button.testTag("player_play_pause_btn")
+                        .background(PureWhite, CircleShape)
                 ) {
-                    // 1. Header: Title + Spec Subtitle on Left, Fullscreen + Close X on Right
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.Top
-                    ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = displayTitle,
-                                color = TextTitle,
-                                fontSize = 18.sp,
-                                fontWeight = FontWeight.Bold,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                            Spacer(modifier = Modifier.height(4.dp))
-                            Text(
-                                text = "规格 ${clip.resolution} • ${displayDurationSec}秒",
-                                color = PrimaryBlue,
-                                fontSize = 13.sp,
-                                fontWeight = FontWeight.SemiBold
-                            )
-                        }
-
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            IconButton(
-                                onClick = { isFullscreen = true },
-                                modifier = Modifier
-                                    .size(36.dp)
-                                    .testTag("player_fullscreen_btn")
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Default.Fullscreen,
-                                    contentDescription = "全屏播放",
-                                    tint = PrimaryBlue,
-                                    modifier = Modifier.size(22.dp)
-                                )
-                            }
-                            IconButton(
-                                onClick = onDismiss,
-                                modifier = Modifier
-                                    .size(36.dp)
-                                    .testTag("player_close_btn")
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Default.Close,
-                                    contentDescription = "关闭",
-                                    tint = TextMuted,
-                                    modifier = Modifier.size(20.dp)
-                                )
-                            }
-                        }
-                    }
-
-                    Spacer(modifier = Modifier.height(14.dp))
-
-                    // 2. Rounded Video Player Container (preserving native aspect ratio without distortion)
-                    val videoBoxModifier = if (videoAspectRatio < 1.0f) {
-                        Modifier
-                            .fillMaxWidth()
-                            .heightIn(min = 240.dp, max = 380.dp)
-                    } else {
-                        Modifier
-                            .fillMaxWidth()
-                            .aspectRatio(videoAspectRatio.coerceIn(1.2f, 2.2f))
-                    }
-
-                    Box(
-                        modifier = videoBoxModifier
-                            .clip(RoundedCornerShape(16.dp))
-                            .background(Color.Black),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        VideoPlayerSurface(
-                            clip = clip,
-                            videoFile = videoFile,
-                            videoAspectRatio = videoAspectRatio,
-                            videoWidthPx = videoWidthPx,
-                            videoHeightPx = videoHeightPx,
-                            isPrepared = isPrepared,
-                            isPlaying = isPlaying,
-                            isControlsVisible = isControlsVisible,
-                            currentPosMs = currentPosMs,
-                            totalDurationMs = totalDurationMs,
-                            seekFeedback = seekFeedback,
-                            onSurfaceReady = handleSurfaceReady,
-                            onSurfaceDestroyed = handleSurfaceDestroyed,
-                            onToggleControls = { isControlsVisible = !isControlsVisible },
-                            onTogglePlayPause = { togglePlayPause() },
-                            onSeek = { newPos -> performSeek(newPos) },
-                            onSeekFeedback = { isLeft, label -> seekFeedback = Pair(isLeft, label) },
-                            modifier = Modifier.fillMaxSize()
-                        )
-                    }
-
-                    Spacer(modifier = Modifier.height(12.dp))
-
-                    // 3. Rounded Playback Bar Pill (matching b19268051063c906a296d6c36182cf2b_bf87777f.jpg)
-                    Surface(
-                        shape = RoundedCornerShape(14.dp),
-                        color = SubtleSurface,
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 8.dp, vertical = 4.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            IconButton(
-                                onClick = { togglePlayPause() },
-                                modifier = Modifier
-                                    .size(32.dp)
-                                    .testTag("player_play_pause_btn")
-                            ) {
-                                Icon(
-                                    imageVector = if (isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
-                                    contentDescription = if (isPlaying) "暂停" else "播放",
-                                    tint = PrimaryBlue,
-                                    modifier = Modifier.size(20.dp)
-                                )
-                            }
-
-                            Text(
-                                text = "${formatDurationMs(displayPos)} / ${formatDurationMs(totalDurationMs)}",
-                                color = TextTitle,
-                                fontSize = 11.sp,
-                                fontFamily = FontFamily.Monospace,
-                                fontWeight = FontWeight.Bold
-                            )
-
-                            Spacer(modifier = Modifier.width(6.dp))
-
-                            Slider(
-                                value = safeSliderVal,
-                                onValueChange = { newValue ->
-                                    isDragging = true
-                                    dragProgressMs = newValue
-                                },
-                                onValueChangeFinished = {
-                                    isDragging = false
-                                    performSeek(dragProgressMs.toInt())
-                                },
-                                valueRange = 0f..maxSliderVal,
-                                colors = SliderDefaults.colors(
-                                    thumbColor = PrimaryBlue,
-                                    activeTrackColor = PrimaryBlue,
-                                    inactiveTrackColor = BorderSubtle
-                                ),
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .height(26.dp)
-                            )
-
-                            IconButton(
-                                onClick = { performSeek(0) },
-                                modifier = Modifier.size(30.dp)
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Default.Replay,
-                                    contentDescription = "重播",
-                                    tint = TextBody,
-                                    modifier = Modifier.size(17.dp)
-                                )
-                            }
-
-                            IconButton(
-                                onClick = { toggleMute() },
-                                modifier = Modifier.size(30.dp)
-                            ) {
-                                Icon(
-                                    imageVector = if (isMuted) Icons.Default.VolumeOff else Icons.Default.VolumeUp,
-                                    contentDescription = "静音切换",
-                                    tint = if (isMuted) SoftRed else TextBody,
-                                    modifier = Modifier.size(17.dp)
-                                )
-                            }
-
-                            IconButton(
-                                onClick = { isFullscreen = true },
-                                modifier = Modifier.size(30.dp)
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Default.Fullscreen,
-                                    contentDescription = "全屏",
-                                    tint = PrimaryBlue,
-                                    modifier = Modifier.size(19.dp)
-                                )
-                            }
-                        }
-                    }
-
-                    Spacer(modifier = Modifier.height(14.dp))
-
-                    // 4. Bottom Action Buttons: "保存到相册" (Primary Blue) & "分享回录" (Outlined White)
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(12.dp)
-                    ) {
-                        Button(
-                            onClick = { saveClipToGallery() },
-                            colors = ButtonDefaults.buttonColors(
-                                containerColor = if (isSavedToGallery) SoftGreen else PrimaryBlue,
-                                contentColor = PureWhite
-                            ),
-                            shape = RoundedCornerShape(14.dp),
-                            contentPadding = PaddingValues(vertical = 13.dp),
-                            modifier = Modifier
-                                .weight(1f)
-                                .testTag("save_to_gallery_btn")
-                        ) {
-                            Icon(
-                                imageVector = if (isSavedToGallery) Icons.Default.Check else Icons.Default.Download,
-                                contentDescription = "保存到相册",
-                                modifier = Modifier.size(18.dp)
-                            )
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Text(
-                                text = if (isSavedToGallery) "已存相册" else "保存到相册",
-                                fontSize = 14.sp,
-                                fontWeight = FontWeight.Bold
-                            )
-                        }
-
-                        OutlinedButton(
-                            onClick = { shareVideo(context, videoFile) },
-                            shape = RoundedCornerShape(14.dp),
-                            border = BorderStroke(1.dp, BorderSubtle),
-                            colors = ButtonDefaults.outlinedButtonColors(
-                                containerColor = PureWhite,
-                                contentColor = TextTitle
-                            ),
-                            contentPadding = PaddingValues(vertical = 13.dp),
-                            modifier = Modifier
-                                .weight(1f)
-                                .testTag("share_replay_btn")
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.Share,
-                                contentDescription = "分享回录",
-                                tint = TextTitle,
-                                modifier = Modifier.size(18.dp)
-                            )
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Text(
-                                text = "分享回录",
-                                fontSize = 14.sp,
-                                fontWeight = FontWeight.Bold
-                            )
-                        }
-                    }
+                    Icon(
+                        if (playing) Icons.Default.Pause else Icons.Default.PlayArrow,
+                        if (playing) "暂停" else "播放", tint = PlayerSurface,
+                        modifier = Modifier.size(26.dp)
+                    )
+                }
+                IconButton(onClick = { onSkip(false) }, modifier = button) {
+                    Icon(Icons.Default.FastRewind, "快退5秒", tint = PureWhite)
+                }
+                IconButton(onClick = { onSkip(true) }, modifier = button) {
+                    Icon(Icons.Default.FastForward, "快进5秒", tint = PureWhite)
+                }
+                IconButton(onClick = onReplay, modifier = button) {
+                    Icon(Icons.Default.Replay, "重播", tint = PlayerCaption, modifier = Modifier.size(22.dp))
+                }
+                Spacer(Modifier.weight(1f))
+                IconButton(onClick = onMute, modifier = button) {
+                    Icon(
+                        if (muted) Icons.AutoMirrored.Filled.VolumeOff else Icons.AutoMirrored.Filled.VolumeUp,
+                        "静音切换", tint = if (muted) AccentOnDark else PureWhite
+                    )
+                }
+                IconButton(onClick = onFullscreen, modifier = button.testTag("player_fullscreen_btn")) {
+                    Icon(
+                        if (fullscreen) Icons.Default.FullscreenExit else Icons.Default.Fullscreen,
+                        if (fullscreen) "退出全屏" else "全屏播放", tint = PureWhite, modifier = Modifier.size(27.dp)
+                    )
                 }
             }
         }
@@ -977,43 +626,31 @@ fun VideoPlayerDialog(
 
 @Composable
 private fun VideoPlayerSurface(
-    clip: ReplayClip,
-    videoFile: File,
+    motion: VideoPreviewMotion,
+    fileAvailable: Boolean,
     videoAspectRatio: Float,
     videoWidthPx: Int,
     videoHeightPx: Int,
-    isPrepared: Boolean,
-    isPlaying: Boolean,
-    isControlsVisible: Boolean,
-    currentPosMs: Int,
-    totalDurationMs: Int,
     seekFeedback: Pair<Boolean, String>?,
     onSurfaceReady: (SurfaceTexture, Surface) -> Unit,
     onSurfaceDestroyed: (SurfaceTexture) -> Unit,
     onToggleControls: () -> Unit,
-    onTogglePlayPause: () -> Unit,
-    onSeek: (Int) -> Unit,
-    onSeekFeedback: (Boolean, String) -> Unit,
+    onSkip: (Boolean) -> Unit,
     modifier: Modifier = Modifier
 ) {
     val safeAspectRatio = videoAspectRatio.coerceIn(0.35f, 3.0f)
+    val skip by rememberUpdatedState(onSkip)
+    val toggle by rememberUpdatedState(onToggleControls)
 
     Box(
-        modifier = modifier
-            .pointerInput(totalDurationMs) {
-                detectTapGestures(
-                    onTap = {
-                        onToggleControls()
-                    },
-                    onDoubleTap = { offset ->
-                        val isLeft = offset.x < size.width / 2
-                        val delta = if (isLeft) -5000 else 5000
-                        val target = (currentPosMs + delta).coerceIn(0, totalDurationMs)
-                        onSeek(target)
-                        onSeekFeedback(isLeft, if (isLeft) "-5s" else "+5s")
-                    }
-                )
-            },
+        modifier = modifier.semantics {
+            onClick("显示或隐藏播放控件") { onToggleControls(); true }
+        }.pointerInput(Unit) {
+            detectTapGestures(
+                onTap = { toggle() },
+                onDoubleTap = { skip(it.x >= size.width / 2f) }
+            )
+        },
         contentAlignment = Alignment.Center
     ) {
         BoxWithConstraints(
@@ -1032,145 +669,45 @@ private fun VideoPlayerSurface(
             }
 
             Box(
-                modifier = fittedVideoModifier,
+                modifier = fittedVideoModifier.onGloballyPositioned {
+                    val bounds = it.boundsInRoot()
+                    if (!bounds.isEmpty) motion.videoBounds = bounds
+                },
                 contentAlignment = Alignment.Center
             ) {
-                if (!isPrepared) {
-                    VideoThumbnailView(
-                        clip = clip,
-                        modifier = Modifier.fillMaxSize()
-                    )
-                }
-
-                if (videoFile.exists()) {
+                if (fileAvailable) {
                     AndroidView(
                         factory = { ctx ->
-                            TextureView(ctx).apply {
+                            PlaybackTextureView(ctx).apply {
                                 layoutParams = ViewGroup.LayoutParams(
                                     ViewGroup.LayoutParams.MATCH_PARENT,
                                     ViewGroup.LayoutParams.MATCH_PARENT
                                 )
-                                tag = Pair(videoWidthPx, videoHeightPx)
-                                addOnLayoutChangeListener { view, left, top, right, bottom, _, _, _, _ ->
-                                    val w = right - left
-                                    val h = bottom - top
-                                    val dims = (view.tag as? Pair<*, *>)
-                                    val vw = (dims?.first as? Int) ?: videoWidthPx
-                                    val vh = (dims?.second as? Int) ?: videoHeightPx
-                                    applyCenterFitMatrix(this, w, h, vw, vh)
-                                }
                                 surfaceTextureListener = object : TextureView.SurfaceTextureListener {
                                     override fun onSurfaceTextureAvailable(st: SurfaceTexture, width: Int, height: Int) {
-                                        val dims = (tag as? Pair<*, *>)
-                                        val vw = (dims?.first as? Int) ?: videoWidthPx
-                                        val vh = (dims?.second as? Int) ?: videoHeightPx
-                                        applyCenterFitMatrix(this@apply, width, height, vw, vh)
+                                        fitToView(width, height)
                                         onSurfaceReady(st, Surface(st))
                                     }
 
                                     override fun onSurfaceTextureSizeChanged(st: SurfaceTexture, width: Int, height: Int) {
-                                        val dims = (tag as? Pair<*, *>)
-                                        val vw = (dims?.first as? Int) ?: videoWidthPx
-                                        val vh = (dims?.second as? Int) ?: videoHeightPx
-                                        applyCenterFitMatrix(this@apply, width, height, vw, vh)
+                                        fitToView(width, height)
                                     }
 
                                     override fun onSurfaceTextureDestroyed(st: SurfaceTexture): Boolean {
+                                        motion.rendered = false
                                         onSurfaceDestroyed(st)
                                         return true
                                     }
 
-                                    override fun onSurfaceTextureUpdated(st: SurfaceTexture) {}
+                                    override fun onSurfaceTextureUpdated(st: SurfaceTexture) {
+                                        if (!motion.rendered) motion.rendered = true
+                                    }
                                 }
-                                if (isAvailable && surfaceTexture != null) {
-                                    applyCenterFitMatrix(this, width, height, videoWidthPx, videoHeightPx)
-                                    val st = surfaceTexture!!
-                                    onSurfaceReady(st, Surface(st))
-                                }
+                                if (isAvailable) surfaceTexture?.let { onSurfaceReady(it, Surface(it)) }
                             }
                         },
-                        update = { textureView ->
-                            textureView.tag = Pair(videoWidthPx, videoHeightPx)
-                            textureView.post {
-                                applyCenterFitMatrix(
-                                    textureView = textureView,
-                                    viewWidth = textureView.width,
-                                    viewHeight = textureView.height,
-                                    videoWidth = videoWidthPx,
-                                    videoHeight = videoHeightPx
-                                )
-                            }
-                        },
+                        update = { it.setVideoSize(videoWidthPx, videoHeightPx) },
                         modifier = Modifier.fillMaxSize()
-                    )
-                }
-            }
-        }
-
-        // Center Overlay Controls: Rewind -5s, Blue Play/Pause Circle, Fast-Forward +5s
-        AnimatedVisibility(
-            visible = isControlsVisible || !isPlaying,
-            enter = fadeIn() + scaleIn(initialScale = 0.85f),
-            exit = fadeOut() + scaleOut(targetScale = 0.85f)
-        ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(24.dp)
-            ) {
-                Box(
-                    modifier = Modifier
-                        .size(40.dp)
-                        .clip(CircleShape)
-                        .background(Color.Black.copy(alpha = 0.45f))
-                        .clickable {
-                            val target = (currentPosMs - 5000).coerceIn(0, totalDurationMs)
-                            onSeek(target)
-                            onSeekFeedback(true, "-5s")
-                        },
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.FastRewind,
-                        contentDescription = "快退5秒",
-                        tint = PureWhite,
-                        modifier = Modifier.size(20.dp)
-                    )
-                }
-
-                Box(
-                    modifier = Modifier
-                        .size(54.dp)
-                        .clip(CircleShape)
-                        .background(PrimaryBlue.copy(alpha = 0.90f))
-                        .border(2.dp, PureWhite.copy(alpha = 0.8f), CircleShape)
-                        .clickable { onTogglePlayPause() },
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(
-                        imageVector = if (isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
-                        contentDescription = if (isPlaying) "暂停" else "播放",
-                        tint = PureWhite,
-                        modifier = Modifier.size(28.dp)
-                    )
-                }
-
-                Box(
-                    modifier = Modifier
-                        .size(40.dp)
-                        .clip(CircleShape)
-                        .background(Color.Black.copy(alpha = 0.45f))
-                        .clickable {
-                            val target = (currentPosMs + 5000).coerceIn(0, totalDurationMs)
-                            onSeek(target)
-                            onSeekFeedback(false, "+5s")
-                        },
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.FastForward,
-                        contentDescription = "快进5秒",
-                        tint = PureWhite,
-                        modifier = Modifier.size(20.dp)
                     )
                 }
             }
@@ -1182,7 +719,7 @@ private fun VideoPlayerSurface(
                 modifier = Modifier
                     .align(if (isLeft) Alignment.CenterStart else Alignment.CenterEnd)
                     .padding(horizontal = 24.dp)
-                    .clip(RoundedCornerShape(16.dp))
+                    .clip(CircleShape)
                     .background(Color.Black.copy(alpha = 0.65f))
                     .padding(horizontal = 12.dp, vertical = 6.dp),
                 contentAlignment = Alignment.Center
@@ -1209,57 +746,43 @@ private fun VideoPlayerSurface(
     }
 }
 
-private fun applyCenterFitMatrix(
-    textureView: TextureView,
-    viewWidth: Int,
-    viewHeight: Int,
-    videoWidth: Int,
-    videoHeight: Int
-) {
-    if (viewWidth <= 0 || viewHeight <= 0 || videoWidth <= 0 || videoHeight <= 0) return
+private class PlaybackTextureView(context: Context) : TextureView(context) {
+    private val fitMatrix = Matrix()
+    private var videoWidth = 0
+    private var videoHeight = 0
 
-    val viewRatio = viewWidth.toFloat() / viewHeight.toFloat()
-    val videoRatio = videoWidth.toFloat() / videoHeight.toFloat()
-
-    val scaleX: Float
-    val scaleY: Float
-    if (videoRatio > viewRatio) {
-        scaleX = 1f
-        scaleY = viewRatio / videoRatio
-    } else {
-        scaleX = videoRatio / viewRatio
-        scaleY = 1f
+    fun setVideoSize(sourceWidth: Int, sourceHeight: Int) {
+        if (videoWidth == sourceWidth && videoHeight == sourceHeight) return
+        videoWidth = sourceWidth
+        videoHeight = sourceHeight
+        fitToView(width, height)
     }
 
-    val matrix = Matrix()
-    matrix.setScale(scaleX, scaleY, viewWidth / 2f, viewHeight / 2f)
-    textureView.setTransform(matrix)
+    fun fitToView(viewWidth: Int, viewHeight: Int) {
+        if (viewWidth <= 0 || viewHeight <= 0 || videoWidth <= 0 || videoHeight <= 0) return
+        val viewRatio = viewWidth.toFloat() / viewHeight
+        val videoRatio = videoWidth.toFloat() / videoHeight
+        val scaleX = (videoRatio / viewRatio).coerceAtMost(1f)
+        val scaleY = (viewRatio / videoRatio).coerceAtMost(1f)
+        fitMatrix.setScale(scaleX, scaleY, viewWidth / 2f, viewHeight / 2f)
+        setTransform(fitMatrix)
+    }
 }
 
-private fun extractVideoDisplayMetadata(videoFile: File, fallbackResolution: String): VideoDisplayMeta {
-    val fallback = parseResolutionDimensions(fallbackResolution)
-    if (!videoFile.exists()) {
-        val ratio = (fallback.first.toFloat() / fallback.second.toFloat()).coerceIn(0.35f, 3.0f)
-        return VideoDisplayMeta(fallback.first, fallback.second, 0, ratio)
-    }
-
-    val retriever = MediaMetadataRetriever()
+private fun extractVideoDisplayMetadata(videoFile: File, fallback: VideoDisplayMeta): VideoDisplayMeta? {
+    if (!videoFile.isFile) return null
+    val retriever = try { MediaMetadataRetriever() } catch (_: Exception) { return fallback }
     return try {
         retriever.setDataSource(videoFile.absolutePath)
         val rawW = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH)?.toIntOrNull()
-            ?: fallback.first
+            ?.takeIf { it > 0 } ?: fallback.rawWidth
         val rawH = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT)?.toIntOrNull()
-            ?: fallback.second
+            ?.takeIf { it > 0 } ?: fallback.rawHeight
         val rotation = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_ROTATION)?.toIntOrNull()
             ?: 0
-
-        val dispW = if (rotation == 90 || rotation == 270) rawH else rawW
-        val dispH = if (rotation == 90 || rotation == 270) rawW else rawH
-        val ratio = (dispW.toFloat() / dispH.toFloat().coerceAtLeast(1f)).coerceIn(0.35f, 3.0f)
-        VideoDisplayMeta(dispW, dispH, rotation, ratio)
+        VideoDisplayMeta(rawW, rawH, rotation)
     } catch (_: Exception) {
-        val ratio = (fallback.first.toFloat() / fallback.second.toFloat()).coerceIn(0.35f, 3.0f)
-        VideoDisplayMeta(fallback.first, fallback.second, 0, ratio)
+        fallback
     } finally {
         try {
             retriever.release()
@@ -1272,7 +795,7 @@ private fun parseResolutionDimensions(resolution: String): Pair<Int, Int> {
     if (parts.size == 2) {
         val w = parts[0].trim().toIntOrNull()
         val h = parts[1].trim().toIntOrNull()
-        if (w != null && h != null && w > 0 && h != 0) {
+        if (w != null && h != null && w > 0 && h > 0) {
             return Pair(w, h)
         }
     }
@@ -1294,24 +817,5 @@ private fun formatDurationMs(millis: Int): String {
         String.format("%02d:%02d:%02d", hours, minutes, seconds)
     } else {
         String.format("%02d:%02d", minutes, seconds)
-    }
-}
-
-private fun shareVideo(context: Context, file: File) {
-    if (!file.exists()) return
-    try {
-        val uri = FileProvider.getUriForFile(
-            context,
-            "${context.packageName}.provider",
-            file
-        )
-        val shareIntent = Intent(Intent.ACTION_SEND).apply {
-            type = "video/mp4"
-            putExtra(Intent.EXTRA_STREAM, uri)
-            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-        }
-        context.startActivity(Intent.createChooser(shareIntent, "分享精彩游戏瞬间"))
-    } catch (_: Exception) {
-        Toast.makeText(context, "无法分享视频", Toast.LENGTH_SHORT).show()
     }
 }

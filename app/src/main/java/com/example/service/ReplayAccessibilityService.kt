@@ -29,7 +29,7 @@ import kotlinx.coroutines.flow.asStateFlow
  *
  * Per Android's Sharing Audio Input specification:
  * When an AccessibilityService displays a visible TYPE_ACCESSIBILITY_OVERLAY window on top,
- * Android's AudioPolicyService permits both the game (MODE_IN_COMMUNICATION / VOICE_COMMUNICATION)
+ * Android's AudioPolicyService may permit both the game (MODE_IN_COMMUNICATION / VOICE_COMMUNICATION)
  * and this recorder to receive microphone audio concurrently without muting either app.
  *
  * The overlay uses FLAG_NOT_FOCUSABLE | FLAG_NOT_TOUCHABLE so all game touches pass straight
@@ -39,6 +39,14 @@ class ReplayAccessibilityService : AccessibilityService() {
 
     private var windowManager: WindowManager? = null
     private var accessibilityOverlayView: View? = null
+    private var statusLabel: TextView? = null
+
+    private fun refreshMicLabel() {
+        statusLabel?.apply {
+            text = if (micSilenced) "麦克风已静音" else "连麦辅助"
+            setTextColor(if (micSilenced) Color.rgb(255, 202, 96) else Color.WHITE)
+        }
+    }
 
     override fun onServiceConnected() {
         super.onServiceConnected()
@@ -84,7 +92,7 @@ class ReplayAccessibilityService : AccessibilityService() {
 
     private fun attachAccessibilityOverlay() {
         mainHandler.post {
-            if (accessibilityOverlayView != null || !isServiceConnected) return@post
+            if (accessibilityOverlayView != null || instance !== this || !shouldShowOverlay) return@post
             try {
                 val wm = getSystemService(Context.WINDOW_SERVICE) as WindowManager
                 windowManager = wm
@@ -121,11 +129,11 @@ class ReplayAccessibilityService : AccessibilityService() {
                 container.addView(dot, dotParams)
 
                 val label = TextView(this).apply {
-                    text = "双麦同步"
-                    setTextColor(Color.WHITE)
                     setTextSize(TypedValue.COMPLEX_UNIT_SP, 9.5f)
                     includeFontPadding = false
                 }
+                statusLabel = label
+                refreshMicLabel()
                 container.addView(label)
 
                 val params = WindowManager.LayoutParams(
@@ -164,6 +172,7 @@ class ReplayAccessibilityService : AccessibilityService() {
                 } catch (_: Throwable) {}
             }
             accessibilityOverlayView = null
+            statusLabel = null
             isOverlayCurrentlyAttached = false
         }
     }
@@ -187,6 +196,15 @@ class ReplayAccessibilityService : AccessibilityService() {
         private var shouldShowOverlay: Boolean = false
 
         @Volatile
+        private var micSilenced = false
+
+        fun setMicSilenced(silenced: Boolean) {
+            if (micSilenced == silenced) return
+            micSilenced = silenced
+            mainHandler.post { instance?.refreshMicLabel() }
+        }
+
+        @Volatile
         private var onConnectedCallback: (() -> Unit)? = null
 
         private val _isAccessibilityActive = MutableStateFlow(false)
@@ -198,6 +216,7 @@ class ReplayAccessibilityService : AccessibilityService() {
 
         fun setOverlayActive(active: Boolean) {
             shouldShowOverlay = active
+            if (!active) micSilenced = false
             val service = instance ?: return
             if (active) {
                 service.attachAccessibilityOverlay()

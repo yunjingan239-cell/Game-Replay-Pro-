@@ -8,10 +8,13 @@ import com.example.data.local.ReplayDao
 import com.example.data.model.ReplaySettings
 import com.example.engine.CircularBufferManager
 import com.example.engine.ReplayMuxer
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.io.File
 
@@ -22,6 +25,7 @@ class ReplayRepository(
     val replayMuxer: ReplayMuxer
 ) {
     private val tag = "ReplayRepository"
+    private val removalLock = Mutex()
 
     val allClips: Flow<List<ReplayClip>> = replayDao.getAllClips()
     val totalStorageUsed: Flow<Long?> = replayDao.getTotalStorageUsed()
@@ -31,9 +35,15 @@ class ReplayRepository(
     val settings = _settings.asStateFlow()
 
     fun updateSettings(newSettings: ReplaySettings) {
+        val previous = _settings.value
+        if (previous == newSettings) return
         _settings.value = newSettings
         ReplaySettings.save(context, newSettings)
-        bufferManager.updateTargetDuration(newSettings.bufferDurationSeconds, newSettings.maxChunksInRing)
+        if (previous.bufferDurationSeconds != newSettings.bufferDurationSeconds ||
+            previous.maxChunksInRing != newSettings.maxChunksInRing
+        ) {
+            bufferManager.updateTargetDuration(newSettings.bufferDurationSeconds, newSettings.maxChunksInRing)
+        }
     }
 
     suspend fun saveCurrentBufferAsReplay(customTitle: String? = null): ReplayClip? = withContext(Dispatchers.IO) {
@@ -123,16 +133,36 @@ class ReplayRepository(
         }
     }
 
-    suspend fun deleteClip(clip: ReplayClip) = withContext(Dispatchers.IO) {
-        try {
-            val file = File(clip.filePath)
-            if (file.exists()) {
-                file.delete()
+    // Work only from the confirmed snapshot. Never enumerate the directory or reselect all trash.
+    suspend fun deleteClips(confirmed: List<ReplayClip>): Int = withContext(Dispatchers.IO) {
+        confirmed.count { clip ->
+            try {
+                removalLock.withLock { deleteConfirmedClip(clip) }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (e: Exception) {
+                Log.e(tag, "Unable to remove clip #${clip.id}", e)
+                false
             }
-            replayDao.deleteClip(clip)
-        } catch (e: Exception) {
-            Log.e(tag, "Error deleting clip", e)
         }
+    }
+
+    private suspend fun deleteConfirmedClip(clip: ReplayClip): Boolean {
+        val current = replayDao.getClipById(clip.id) ?: return false
+        if (current.isTrashed != clip.isTrashed || current.filePath != clip.filePath ||
+            current.createdAt != clip.createdAt) return false
+
+        val file = File(current.filePath)
+        val folder = file.parentFile?.canonicalFile ?: return false
+        if (folder != replayMuxer.outputDirectory.canonicalFile &&
+            folder != File(context.filesDir, "Movies/GameReplays").canonicalFile) return false
+        if (!folder.isDirectory || !file.extension.equals("mp4", ignoreCase = true)) return false
+        // A failed unlink must leave the row visible so the user can retry.
+        if (file.exists() && !replayDao.hasOtherReference(current.filePath, current.id)) {
+            if (!file.isFile || !file.delete()) return false
+        }
+        replayDao.deleteClip(current)
+        return true
     }
 
     suspend fun updateClipTitle(id: Long, newTitle: String) = withContext(Dispatchers.IO) {
@@ -141,6 +171,15 @@ class ReplayRepository(
 
     suspend fun toggleFavorite(clip: ReplayClip) = withContext(Dispatchers.IO) {
         replayDao.updateFavorite(clip.id, !clip.isFavorite)
+    }
+
+    suspend fun setFavorites(ids: List<Long>, favorite: Boolean) {
+        replayDao.setFavorites(ids, favorite)
+    }
+
+    suspend fun setTrashed(ids: List<Long>, trashed: Boolean) {
+        // Keep the original MP4 and its metadata available for restore.
+        removalLock.withLock { replayDao.setTrashed(ids, trashed) }
     }
 
     suspend fun clearCacheBuffer() = withContext(Dispatchers.IO) {

@@ -3,4 +3,5 @@
     <external-files-path name="game_replays" path="Movies/GameReplays" />
     <external-files-path name="all_movies" path="Movies" />
     <cache-path name="cache_replays" path="replay_buffer" />
+    <cache-path name="app_updates" path="app_updates/" />
 </paths>

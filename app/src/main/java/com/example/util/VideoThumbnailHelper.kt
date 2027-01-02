@@ -10,10 +10,9 @@ import android.graphics.Path
 import android.graphics.RectF
 import android.graphics.Shader
 import android.media.MediaMetadataRetriever
+import android.os.Build
 import android.util.Log
 import android.util.LruCache
-import androidx.compose.animation.Crossfade
-import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
@@ -45,24 +44,32 @@ import kotlin.math.abs
 object VideoThumbnailHelper {
     private const val TAG = "VideoThumbnailHelper"
 
-    // 1st Level: In-memory LRU Cache (Max 30 decoded bitmaps, ~15-20MB)
-    private val memoryCache = object : LruCache<String, Bitmap>(30) {
-        override fun sizeOf(key: String, value: Bitmap): Int {
-            return (value.byteCount / 1024).coerceAtLeast(1)
-        }
+    // LruCache uses the units of sizeOf. Limit all decoded pixels, including
+    // the small backdrops for portrait videos, to a fraction of the app heap.
+    private val capacityBytes = (Runtime.getRuntime().maxMemory() / 12)
+        .coerceIn(4L * 1024 * 1024, 16L * 1024 * 1024).toInt()
+    private val memoryCache = object : LruCache<String, Thumbnail>(capacityBytes) {
+        override fun sizeOf(key: String, value: Thumbnail): Int =
+            value.frame.allocationByteCount + (value.backdrop?.allocationByteCount ?: 0)
     }
 
-    /**
-     * Loads a video thumbnail asynchronously.
-     * 1. Checks memory cache.
-     * 2. Checks disk thumbnail cache.
-     * 3. Uses MediaMetadataRetriever to extract authentic frame.
-     * 4. If frame is unavailable or all-black, synthesizes a vibrant esports gaming poster thumbnail.
-     */
-    suspend fun getThumbnail(context: Context, clip: ReplayClip): Bitmap = withContext(Dispatchers.IO) {
-        val cacheKey = "${clip.id}_${clip.filePath.hashCode()}"
-        
-        // 1. Memory Cache
+    class Thumbnail(val frame: Bitmap) {
+        // Upscaling this tiny, filtered copy gives the portrait sidebars their
+        // soft colours without running a full-card blur on each rendered frame.
+        val backdrop: Bitmap? = if (frame.width < frame.height && Build.VERSION.SDK_INT >= 31) {
+            Bitmap.createScaledBitmap(frame, 12, 24, true)
+        } else null
+    }
+
+    private fun key(clip: ReplayClip) = "${clip.id}:${clip.filePath}"
+    fun cached(clip: ReplayClip): Thumbnail? = memoryCache.get(key(clip))
+
+    // All work below is blocking. One decoder at a time keeps scrolling from
+    // opening many codecs at once and lets queued requests reuse earlier results.
+    private val decoder = Dispatchers.IO.limitedParallelism(1)
+
+    suspend fun getThumbnail(context: Context, clip: ReplayClip): Thumbnail = withContext(decoder) {
+        val cacheKey = key(clip)
         memoryCache.get(cacheKey)?.let { return@withContext it }
 
         // 2. Disk Cache
@@ -72,8 +79,7 @@ object VideoThumbnailHelper {
             try {
                 val diskBitmap = BitmapFactory.decodeFile(diskCacheFile.absolutePath)
                 if (diskBitmap != null && !isBitmapCompletelyBlack(diskBitmap)) {
-                    memoryCache.put(cacheKey, diskBitmap)
-                    return@withContext diskBitmap
+                    return@withContext Thumbnail(diskBitmap).also { memoryCache.put(cacheKey, it) }
                 }
             } catch (e: Exception) {
                 Log.w(TAG, "Disk thumbnail decode failed: ${e.message}")
@@ -87,17 +93,17 @@ object VideoThumbnailHelper {
             val retriever = MediaMetadataRetriever()
             try {
                 retriever.setDataSource(clip.filePath)
-                // Try 1s, then 500ms, then first sync frame
-                extractedBitmap = retriever.getFrameAtTime(1_000_000, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
-                    ?: retriever.getFrameAtTime(500_000, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
-                    ?: retriever.frameAtTime
-
-                // Verify the extracted frame isn't pure black
-                if (extractedBitmap != null && isBitmapCompletelyBlack(extractedBitmap)) {
-                    // Try another position later in the video
-                    val laterFrame = retriever.getFrameAtTime(2_000_000, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
-                    if (laterFrame != null && !isBitmapCompletelyBlack(laterFrame)) {
-                        extractedBitmap = laterFrame
+                for (timeUs in longArrayOf(1_000_000L, 500_000L, 2_000_000L, -1L)) {
+                    val frame = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
+                        retriever.getScaledFrameAtTime(
+                            timeUs, MediaMetadataRetriever.OPTION_CLOSEST_SYNC, 640, 360
+                        )
+                    } else {
+                        retriever.getFrameAtTime(timeUs, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
+                    } ?: continue
+                    if (!isBitmapCompletelyBlack(frame)) {
+                        extractedBitmap = frame
+                        break
                     }
                 }
             } catch (e: Exception) {
@@ -110,7 +116,7 @@ object VideoThumbnailHelper {
         }
 
         // 4. Fallback: generate vibrant esports game graphic thumbnail if extractedBitmap is null or too dark
-        val finalBitmap = if (extractedBitmap != null && !isBitmapCompletelyBlack(extractedBitmap)) {
+        val finalBitmap = if (extractedBitmap != null) {
             // Scale down to crisp display size for low memory usage
             scaleBitmap(extractedBitmap, 640, 360)
         } else {
@@ -125,9 +131,7 @@ object VideoThumbnailHelper {
         } catch (e: Exception) {
             Log.w(TAG, "Failed to write disk cache: ${e.message}")
         }
-        memoryCache.put(cacheKey, finalBitmap)
-
-        return@withContext finalBitmap
+        Thumbnail(finalBitmap).also { memoryCache.put(cacheKey, it) }
     }
 
     /**
@@ -262,66 +266,53 @@ object VideoThumbnailHelper {
     }
 }
 
-/**
- * Modern Jetpack Compose thumbnail view that displays video frame imagery
- * with smooth crossfade and readable dark scrim overlay.
- */
+@Composable
+internal fun rememberVideoThumbnail(clip: ReplayClip): VideoThumbnailHelper.Thumbnail? {
+    val context = LocalContext.current
+    var thumbnail by remember(clip.id, clip.filePath) {
+        mutableStateOf(VideoThumbnailHelper.cached(clip))
+    }
+    if (thumbnail == null) {
+        LaunchedEffect(clip.id, clip.filePath) {
+            thumbnail = VideoThumbnailHelper.getThumbnail(context.applicationContext, clip)
+        }
+    }
+    return thumbnail
+}
+
+internal val thumbnailScrim = Brush.verticalGradient(
+    0f to Color.Black.copy(alpha = 0.08f),
+    0.54f to Color.Transparent,
+    1f to Color.Black.copy(alpha = 0.70f)
+)
+
 @Composable
 fun VideoThumbnailView(
     clip: ReplayClip,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    cover: Boolean = false
 ) {
-    val context = LocalContext.current
-    var thumbnailBitmap by remember(clip.id, clip.filePath) { mutableStateOf<Bitmap?>(null) }
-
-    LaunchedEffect(clip.id, clip.filePath) {
-        val bitmap = VideoThumbnailHelper.getThumbnail(context, clip)
-        thumbnailBitmap = bitmap
-    }
-
-    Box(modifier = modifier) {
-        Crossfade(
-            targetState = thumbnailBitmap,
-            animationSpec = tween(300),
-            label = "thumb_crossfade"
-        ) { bmp ->
-            if (bmp != null) {
-                Image(
-                    bitmap = bmp.asImageBitmap(),
-                    contentDescription = clip.title,
-                    contentScale = ContentScale.Crop,
-                    modifier = Modifier.fillMaxSize()
-                )
-            } else {
-                // Sleek placeholder gradient while loading
-                Box(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .background(
-                            Brush.linearGradient(
-                                colors = listOf(
-                                    Color(0xFF1E293B),
-                                    Color(0xFF0F172A)
-                                )
-                            )
-                        )
-                )
+    val thumbnail = rememberVideoThumbnail(clip)
+    Box(modifier = modifier.background(Color(0xFF202C3D))) {
+        thumbnail?.let { item ->
+            if (cover) {
+                item.backdrop?.let { backdrop ->
+                    Image(
+                        bitmap = remember(backdrop) { backdrop.asImageBitmap() },
+                        contentDescription = null, contentScale = ContentScale.Crop,
+                        modifier = Modifier.fillMaxSize(), alpha = 0.43f
+                    )
+                }
             }
+            val frame = item.frame
+            Image(
+                bitmap = remember(frame) { frame.asImageBitmap() },
+                contentDescription = if (cover) null else clip.title,
+                contentScale = if (cover && frame.width >= frame.height) ContentScale.Crop else ContentScale.Fit,
+                modifier = Modifier.fillMaxSize()
+            )
         }
 
-        // Dark gradient scrim overlay so white text & play icon remain sharp and legible
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .background(
-                    Brush.verticalGradient(
-                        colors = listOf(
-                            Color.Black.copy(alpha = 0.25f),
-                            Color.Transparent,
-                            Color.Black.copy(alpha = 0.55f)
-                        )
-                    )
-                )
-        )
+        Box(Modifier.fillMaxSize().background(thumbnailScrim))
     }
 }

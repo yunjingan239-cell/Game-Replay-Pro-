@@ -20,7 +20,6 @@ import androidx.core.content.ContextCompat
 import com.example.data.model.ReplaySettings
 import java.nio.ByteBuffer
 import java.util.concurrent.atomic.AtomicLong
-import kotlin.math.abs
 
 /**
  * Dual-Stream Game Audio Recording Engine (Internal Game/Team Audio + Crystal-Clear Microphone Voice).
@@ -28,9 +27,7 @@ import kotlin.math.abs
  * - Native 48kHz (or 44.1kHz fallback) end-to-end pipeline + 192kbps AAC-LC to avoid OS resampling blur.
  * - Uses VOICE_RECOGNITION primary front-mic tuning first (flat wideband response, no rear-mic
  *   beamforming attenuation or telephony low-pass muddiness), falling back to MIC/CAMCORDER/DEFAULT.
- * - Vocal Clarity DSP chain: 90Hz high-pass filter (removes hand-holding rumble), gentle ambient
- *   hiss reduction, 2.0x vocal presence gain, adaptive game auto-ducking while speaking, and a
- *   soft-knee limiter (prevents clipping distortion).
+ * - Independent playback and microphone leveling, stereo-linked limiting and no voice ducking.
  * - Bidirectional cushion controller keeps internal audio & mic tightly synced with zero dropped blocks.
  */
 class AudioRecordingEngine(
@@ -90,22 +87,15 @@ class AudioRecordingEngine(
     @Volatile
     private var micGainMultiplier: Float = 3.0f
 
-    // Vocal clarity DSP state (owned exclusively by ReplayAudioThread)
-    private val hpAlpha: Float = run {
-        val rc = 1.0f / (2.0f * Math.PI.toFloat() * 90.0f)
-        val dt = 1.0f / sampleRate.toFloat()
-        rc / (rc + dt)
-    }
-    private var hpPrevIn = 0f
-    private var hpPrevOut = 0f
-    private var micEnv = 0f
-    private var speechPeakEnv = 3500f
-    private var micGateGain = 0.22f
-    private var gameDuckGain = 1.0f
+    @Volatile
+    private var autoBalance = true
 
-    fun updateMixBalance(internalVolume: Float, micGain: Float) {
-        internalVolumeGain = internalVolume.coerceIn(0.0f, 1.0f)
-        micGainMultiplier = micGain.coerceIn(1.0f, 4.5f)
+    private lateinit var mixer: ReplayAudioMixer
+
+    fun updateMixBalance(settings: ReplaySettings) {
+        internalVolumeGain = settings.internalAudioVolume.coerceIn(0f, 1f)
+        micGainMultiplier = settings.micAudioGain.coerceIn(0f, 4.5f)
+        autoBalance = settings.autoAudioBalance
     }
 
     private fun resolvePreferredSampleRate(): Int {
@@ -126,20 +116,15 @@ class AudioRecordingEngine(
             isMicSilencedBySystem = false
             wasEverSilencedBySystem = false
             lastMicRecoveryAttemptMs = 0L
-            internalVolumeGain = settings.internalAudioVolume.coerceIn(0.0f, 1.0f)
-            micGainMultiplier = settings.micAudioGain.coerceIn(1.0f, 4.5f)
-            hpPrevIn = 0f
-            hpPrevOut = 0f
-            micEnv = 0f
-            speechPeakEnv = 3500f
-            micGateGain = 0.22f
-            gameDuckGain = 1.0f
+            updateMixBalance(settings)
+            mixer = ReplayAudioMixer(sampleRate)
 
             setupAudioCodec()
             setupAudioRecords(mediaProjection, settings)
             registerAudioModeMonitor()
 
             isRecording = true
+            micRecord?.let { refreshMicPolicy(it) }
 
             if (playbackRecord != null && micRecord != null) {
                 micCaptureThread = Thread({
@@ -296,29 +281,21 @@ class AudioRecordingEngine(
         }, 350L)
     }
 
+    private fun refreshMicPolicy(record: AudioRecord) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return
+        val config = runCatching { record.activeRecordingConfiguration }.getOrNull() ?: return
+        if (isMicEnabled && record === micRecord) updateMicSilencedState(config.isClientSilenced)
+    }
+
     private fun attachMicRecordingCallback(targetRecord: AudioRecord) {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.N) return
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return
         val callback = object : AudioManager.AudioRecordingCallback() {
             override fun onRecordingConfigChanged(configs: MutableList<AudioRecordingConfiguration>?) {
-                val activeMic = micRecord ?: targetRecord
-                val mySessionId = activeMic.audioSessionId
-                val myConfig = configs?.firstOrNull { it.clientAudioSessionId == mySessionId }
-                if (myConfig != null) {
-                    val silenced = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                        myConfig.isClientSilenced
-                    } else {
-                        false
-                    }
-                    val wasSilenced = isMicSilencedBySystem
-                    updateMicSilencedState(silenced)
-                    if (wasSilenced && !silenced && isRecording && isMicEnabled) {
-                        // Some OEM audio HALs leave a previously silenced stream muted until re-opened
-                        val currentMode = audioManager?.mode ?: AudioManager.MODE_NORMAL
-                        if (currentMode == AudioManager.MODE_NORMAL) {
-                            Log.d(tag, "Mic unsilenced in MODE_NORMAL; ready for capture")
-                        }
-                    }
-                }
+                if (!isMicEnabled || micRecord !== targetRecord) return
+                val config = configs?.firstOrNull {
+                    it.clientAudioSessionId == targetRecord.audioSessionId
+                } ?: return
+                updateMicSilencedState(config.isClientSilenced)
             }
         }
         micRecordingCallback = callback
@@ -381,8 +358,10 @@ class AudioRecordingEngine(
             try {
                 newMic.startRecording()
                 micRecord = newMic
-                updateMicSilencedState(false)
-                Log.i(tag, "Recovered mic AudioRecord cleanly (reason=$reason)")
+                // Opening a new AudioRecord does not establish that the system unmuted it.
+                // Wait for a policy callback or real nonzero PCM before clearing the warning.
+                refreshMicPolicy(newMic)
+                Log.i(tag, "Reopened mic AudioRecord (reason=$reason)")
             } catch (e: Exception) {
                 Log.w(tag, "Mic recovery start failed ($reason): ${e.message}")
                 micRecordingCallback = oldCallback
@@ -393,7 +372,7 @@ class AudioRecordingEngine(
             if (oldMic != null) {
                 try { oldMic.stop() } catch (_: Exception) {}
                 try {
-                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                         oldCallback?.let { oldMic.unregisterAudioRecordingCallback(it) }
                     }
                 } catch (_: Exception) {}
@@ -468,6 +447,7 @@ class AudioRecordingEngine(
                 -1
             }
 
+            if (record !== micRecord) continue
             if (bytesRead >= 2) {
                 val sampleCount = bytesRead / 2
                 var hasNonZeroSample = false
@@ -508,57 +488,16 @@ class AudioRecordingEngine(
         }
     }
 
-    /**
-     * Applies 90Hz high-pass filtering (removes hand-holding rumble/muddiness),
-     * adaptive speech auto-leveling (AGC), gentle room-hiss reduction, and
-     * smooth game audio ducking when speaking.
-     */
-    private fun processMicSampleDsp(rawMicSample: Float): Float {
-        val hpOut = hpAlpha * (hpPrevOut + rawMicSample - hpPrevIn)
-        hpPrevIn = rawMicSample
-        hpPrevOut = hpOut
-
-        val absV = abs(hpOut)
-        micEnv = if (absV > micEnv) {
-            micEnv + (absV - micEnv) * 0.006f
-        } else {
-            micEnv + (absV - micEnv) * 0.00012f
-        }
-
-        // Smooth noise-floor attenuation when idle so boosted mic gain doesn't raise room hiss
-        val targetGate = if (micEnv > 110f) 1.0f else 0.22f
-        val gateCoef = if (targetGate > micGateGain) 0.025f else 0.0005f
-        micGateGain += (targetGate - micGateGain) * gateCoef
-
-        // Track typical active speaking level and gently lift quieter microphones (capped at 1.6x)
-        if (micEnv > 220f) {
-            speechPeakEnv += (micEnv - speechPeakEnv) * 0.0004f
-        }
-        val agcLift = (5200f / speechPeakEnv.coerceIn(2800f, 12000f)).coerceIn(0.85f, 1.65f)
-
-        // Smoothly duck game audio (~ -3.7dB) while user is speaking so voice stays clear and prominent
-        val targetDuck = if (micEnv > 200f) 0.65f else 1.0f
-        val duckCoef = if (targetDuck < gameDuckGain) 0.005f else 0.00015f
-        gameDuckGain += (targetDuck - gameDuckGain) * duckCoef
-
-        return hpOut * micGateGain * micGainMultiplier * agcLift
+    // Keep playback leveling active even when the mic is briefly unavailable.
+    private fun mixBlock(
+        pcm: ByteArray, frames: Int, micPosition: Long? = null, fadeIn: Boolean = false
+    ) {
+        mixer.mix(
+            pcm, frames, if (micPosition != null) micRingBuffer else null,
+            micPosition?.toInt() ?: 0, internalVolumeGain, micGainMultiplier, autoBalance, fadeIn
+        )
     }
 
-    private fun softLimitSample(x: Float): Int {
-        val limit = 28000f
-        val maxOut = 32500f
-        val ax = abs(x)
-        if (ax <= limit) return x.toInt()
-        val excess = ax - limit
-        val headroom = maxOut - limit
-        val compressed = limit + (headroom * excess) / (excess + headroom)
-        return (if (x >= 0f) compressed else -compressed).toInt()
-    }
-
-    /**
-     * Mixes a complete contiguous block of [frameCount] mono microphone samples into [pcmBuffer]
-     * with bidirectional cushion control (~42ms target), balanced internal volume, vocal DSP, and soft limiting.
-     */
     private fun mixContiguousMicIntoStereo(
         pcmBuffer: ByteArray,
         stereoByteCount: Int,
@@ -568,11 +507,9 @@ class AudioRecordingEngine(
         val frameCount = stereoByteCount / 4
         if (frameCount <= 0) return currentReadPos to micPrimed
 
-        val baseInternalVol = internalVolumeGain
         val writePos = micWriteCount.get()
         if (isMicSilencedBySystem) {
-            gameDuckGain += (1.0f - gameDuckGain) * 0.1f
-            scaleStereoBufferInPlace(pcmBuffer, frameCount, baseInternalVol)
+            mixBlock(pcmBuffer, frameCount)
             return writePos to false
         }
 
@@ -581,8 +518,8 @@ class AudioRecordingEngine(
         var primed = micPrimed
 
         if (!primed) {
-            if (writePos < targetCushion) {
-                scaleStereoBufferInPlace(pcmBuffer, frameCount, baseInternalVol)
+            if (writePos - readPos < targetCushion) {
+                mixBlock(pcmBuffer, frameCount)
                 return readPos to false
             }
             readPos = (writePos - targetCushion).coerceAtLeast(0L)
@@ -596,7 +533,7 @@ class AudioRecordingEngine(
 
         val currentAvailable = writePos - readPos
         if (currentAvailable < frameCount) {
-            scaleStereoBufferInPlace(pcmBuffer, frameCount, baseInternalVol)
+            mixBlock(pcmBuffer, frameCount)
             return readPos to primed
         }
 
@@ -611,32 +548,7 @@ class AudioRecordingEngine(
             stepPerBlock = (frameCount - 2L).coerceAtLeast(1L)
         }
 
-        for (i in 0 until frameCount) {
-            val rawMic = micRingBuffer[((readPos + i) and micRingMask.toLong()).toInt()].toFloat()
-            var voice = processMicSampleDsp(rawMic)
-            if (didSnap && i < 64) {
-                voice *= (i / 64.0f)
-            }
-
-            val offset = i * 4
-            val leftLo = pcmBuffer[offset].toInt() and 0xFF
-            val leftHi = pcmBuffer[offset + 1].toInt()
-            val left = ((leftHi shl 8) or leftLo).toFloat()
-
-            val rightLo = pcmBuffer[offset + 2].toInt() and 0xFF
-            val rightHi = pcmBuffer[offset + 3].toInt()
-            val right = ((rightHi shl 8) or rightLo).toFloat()
-
-            val effectiveGameGain = baseInternalVol * gameDuckGain
-            val mixedLeft = softLimitSample(left * effectiveGameGain + voice)
-            val mixedRight = softLimitSample(right * effectiveGameGain + voice)
-
-            pcmBuffer[offset] = (mixedLeft and 0xFF).toByte()
-            pcmBuffer[offset + 1] = ((mixedLeft shr 8) and 0xFF).toByte()
-            pcmBuffer[offset + 2] = (mixedRight and 0xFF).toByte()
-            pcmBuffer[offset + 3] = ((mixedRight shr 8) and 0xFF).toByte()
-        }
-
+        mixBlock(pcmBuffer, frameCount, readPos, fadeIn = didSnap || !micPrimed)
         return (readPos + stepPerBlock) to primed
     }
 
@@ -663,9 +575,9 @@ class AudioRecordingEngine(
         val codec = audioCodec ?: return
         val pbRecord = playbackRecord
 
-        val pcmBufferSize = 4096 // 1024 stereo frames (4 bytes per frame)
+        val pcmBufferSize = ReplayAudioMixer.BLOCK_FRAMES * 4
         val pcmBuffer = ByteArray(pcmBufferSize)
-        val monoReadBuffer = ByteArray(2048) // 1024 mono frames (2 bytes per frame)
+        val monoReadBuffer = ByteArray(ReplayAudioMixer.BLOCK_FRAMES * 2)
         val bufferInfo = MediaCodec.BufferInfo()
 
         val bytesPerFrame = channelCount * 2
@@ -719,6 +631,11 @@ class AudioRecordingEngine(
                 }
                 if (monoBytesRead >= 2) {
                     val sampleCount = (monoBytesRead / 2).coerceAtMost(pcmBufferSize / 4)
+                    if (isMicSilencedBySystem && mRecord === micRecord &&
+                        (0 until sampleCount * 2).any { monoReadBuffer[it] != 0.toByte() }
+                    ) {
+                        updateMicSilencedState(false)
+                    }
                     if (isMicSilencedBySystem) {
                         pcmBuffer.fill(0, 0, sampleCount * 4)
                     } else {
@@ -726,7 +643,7 @@ class AudioRecordingEngine(
                             val lo = monoReadBuffer[i * 2].toInt() and 0xFF
                             val hi = monoReadBuffer[i * 2 + 1].toInt()
                             val rawMic = ((hi shl 8) or lo).toShort().toFloat()
-                            val enhanced = softLimitSample(processMicSampleDsp(rawMic))
+                            val enhanced = mixer.micOnly(rawMic, micGainMultiplier)
                             val outLo = (enhanced and 0xFF).toByte()
                             val outHi = ((enhanced shr 8) and 0xFF).toByte()
                             val outIdx = i * 4
@@ -842,7 +759,7 @@ class AudioRecordingEngine(
 
         synchronized(micLifecycleLock) {
             try {
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                     micRecordingCallback?.let { cb ->
                         micRecord?.unregisterAudioRecordingCallback(cb)
                     }

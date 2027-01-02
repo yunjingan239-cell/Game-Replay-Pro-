@@ -3,18 +3,17 @@ package com.example.ui.theme
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
-import androidx.compose.ui.graphics.Color
 
 private val CleanLightColorScheme = lightColorScheme(
-    primary = PrimaryBlue,
+    primary = Accent,
     onPrimary = PureWhite,
-    primaryContainer = PrimaryBlueLight,
-    onPrimaryContainer = PrimaryBlueDark,
+    primaryContainer = AccentTint,
+    onPrimaryContainer = AccentDark,
 
-    secondary = PrimaryBlue,
+    secondary = PrimaryAction,
     onSecondary = PureWhite,
-    secondaryContainer = PrimaryBlueLight,
-    onSecondaryContainer = PrimaryBlueDark,
+    secondaryContainer = SubtleSurface,
+    onSecondaryContainer = TextTitle,
 
     tertiary = SoftGreen,
     onTertiary = PureWhite,
@@ -26,11 +25,11 @@ private val CleanLightColorScheme = lightColorScheme(
 
     surface = PureWhite,
     onSurface = TextTitle,
-    surfaceVariant = AppBackground,
+    surfaceVariant = SubtleSurface,
     onSurfaceVariant = TextBody,
 
-    outline = BorderSubtle,
-    outlineVariant = BorderMedium,
+    outline = BorderMedium,
+    outlineVariant = BorderSubtle,
 
     error = SoftRed,
     onError = PureWhite,

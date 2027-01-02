@@ -196,7 +196,8 @@ class ScreenRecordingEngine(
     fun updateSettingsLive(newSettings: ReplaySettings) {
         val old = currentSettings
         currentSettings = newSettings
-        bufferManager.updateTargetDuration(newSettings.bufferDurationSeconds, newSettings.maxChunksInRing)
+        // The repository resizes the shared ring on duration changes. Repeating it
+        // here would check disk space on every live volume or opacity change.
         if (!isRecording) return
 
         val needsEncoderRebuild = old == null ||
@@ -219,7 +220,7 @@ class ScreenRecordingEngine(
         } else if (needsAudioRebuild) {
             reconfigureAudioLive(newSettings)
         } else {
-            audioEngine?.updateMixBalance(newSettings.internalAudioVolume, newSettings.micAudioGain)
+            audioEngine?.updateMixBalance(newSettings)
         }
     }
 
@@ -239,7 +240,7 @@ class ScreenRecordingEngine(
             return
         }
 
-        isMicSilencedBySystem = false
+        updateMicSilencedTelemetry(false)
         audioEngine = AudioRecordingEngine(
             context = context,
             onAudioFormatAvailable = { format ->

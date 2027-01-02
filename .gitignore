@@ -15,4 +15,8 @@
 .cxx
 local.properties
 .env
-debug.keystore
+*.keystore
+*.jks
+*.keystore.base64
+*.apk
+*.apk.idsig

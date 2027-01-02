@@ -55,20 +55,10 @@ class GameDetectionManager(private val context: Context) {
                 val pkgName = resolveInfo.activityInfo.packageName
                 if (pkgName == context.packageName) continue
 
-                val appInfo = try {
-                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                        pm.getApplicationInfo(pkgName, PackageManager.ApplicationInfoFlags.of(0))
-                    } else {
-                        @Suppress("DEPRECATION")
-                        pm.getApplicationInfo(pkgName, 0)
-                    }
-                } catch (_: Exception) {
-                    continue
-                }
-
+                // The launcher query includes ApplicationInfo. Avoid one Binder
+                // call and one label/resource lookup for every installed app.
+                val appInfo = resolveInfo.activityInfo.applicationInfo ?: continue
                 if (!appInfo.enabled) continue
-
-                val appLabel = resolveInfo.loadLabel(pm).toString()
 
                 val isGame = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                     appInfo.category == ApplicationInfo.CATEGORY_GAME ||
@@ -80,8 +70,8 @@ class GameDetectionManager(private val context: Context) {
 
                 val knownTitle = knownGamePackages[pkgName]
                 if (isGame || knownTitle != null) {
-                    val gameTitle = knownTitle ?: appLabel
                     if (detected.none { it.packageName == pkgName }) {
+                        val gameTitle = knownTitle ?: resolveInfo.loadLabel(pm).toString()
                         detected.add(
                             InstalledGame(
                                 title = gameTitle,

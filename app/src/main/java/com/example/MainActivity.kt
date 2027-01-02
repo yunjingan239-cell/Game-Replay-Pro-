@@ -7,19 +7,31 @@ import android.os.Bundle
 import android.view.KeyEvent
 import android.widget.Toast
 import androidx.activity.ComponentActivity
+import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
-import androidx.compose.animation.Crossfade
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.only
+import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Dashboard
 import androidx.compose.material.icons.filled.Movie
@@ -29,42 +41,35 @@ import androidx.compose.material.icons.outlined.Dashboard
 import androidx.compose.material.icons.outlined.Movie
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.outlined.SportsEsports
-import androidx.compose.material3.Icon
-import androidx.compose.material3.NavigationBar
-import androidx.compose.material3.NavigationBarDefaults
-import androidx.compose.material3.NavigationBarItem
-import androidx.compose.material3.NavigationBarItemDefaults
 import androidx.compose.material3.Scaffold
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
-import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.drawBehind
-import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.core.content.ContextCompat
-import com.example.data.local.ReplayClip
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.ui.screens.VideoPreview
+import com.example.ui.components.ReplayDock
+import com.example.ui.components.replayPageWidth
 import com.example.ui.screens.DashboardScreen
 import com.example.ui.screens.GameModeScreen
 import com.example.ui.screens.ReplayLibraryScreen
 import com.example.ui.screens.SettingsScreen
 import com.example.ui.screens.VideoPlayerDialog
 import com.example.ui.theme.AppBackground
-import com.example.ui.theme.BorderSubtle
+import com.example.ui.theme.AppBackgroundGradientTop
 import com.example.ui.theme.MyApplicationTheme
-import com.example.ui.theme.PrimaryBlue
-import com.example.ui.theme.PrimaryBlueLight
-import com.example.ui.theme.PureWhite
-import com.example.ui.theme.TextMuted
 import com.example.ui.viewmodel.ReplayViewModel
 
 class MainActivity : ComponentActivity() {
@@ -80,7 +85,8 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        enableEdgeToEdge()
+        val bars = SystemBarStyle.light(android.graphics.Color.TRANSPARENT, android.graphics.Color.DKGRAY)
+        enableEdgeToEdge(statusBarStyle = bars, navigationBarStyle = bars)
 
         requestRequiredPermissions()
 
@@ -93,7 +99,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onResume() {
         super.onResume()
-        viewModel.refreshInstalledGames()
+        viewModel.refreshSystemState()
         val isBufferingNow = com.example.service.ReplayRecorderService.syncAndVerifyState(this)
         com.example.service.ReplayTileService.requestTileUpdate(this)
 
@@ -145,100 +151,116 @@ enum class NavigationTab(val title: String, val selectedIcon: ImageVector, val u
     SETTINGS("设置", Icons.Filled.Settings, Icons.Outlined.Settings)
 }
 
+private enum class PageMotion { Fade, Push, Pop }
+private data class Page(val tab: NavigationTab, val motion: PageMotion)
+
+@Composable
+private fun ReplayPages(destination: Page, content: @Composable (NavigationTab) -> Unit) {
+    val pageState = rememberSaveableStateHolder()
+    AnimatedContent(
+        targetState = destination,
+        modifier = Modifier.fillMaxSize().clipToBounds(),
+        contentKey = { it.tab },
+        label = "Page navigation",
+        transitionSpec = {
+            val transition = when (targetState.motion) {
+                PageMotion.Push -> {
+                    val enter = slideInHorizontally(tween(300, easing = FastOutSlowInEasing)) { it }
+                    (enter togetherWith ExitTransition.KeepUntilTransitionsFinished)
+                        .apply { targetContentZIndex = 1f }
+                }
+                PageMotion.Pop -> {
+                    val exit = slideOutHorizontally(tween(300, easing = FastOutSlowInEasing)) { it }
+                    (EnterTransition.None togetherWith exit).apply { targetContentZIndex = -1f }
+                }
+                PageMotion.Fade -> fadeIn(tween(220)) togetherWith fadeOut(tween(220))
+            }
+            transition using null
+        }
+    ) { page ->
+        val fullWidth = page.tab == NavigationTab.HOME || page.tab == NavigationTab.GAMEMODE
+        val frame = Modifier.fillMaxSize().background(AppBackground)
+            .then(if (fullWidth) Modifier else Modifier.replayPageWidth())
+        // Exiting pages remain visible for the transition, but must not accept input.
+        val interactiveFrame = if (page.tab == destination.tab) frame else frame
+            .clearAndSetSemantics { }
+            .pointerInput(Unit) {
+                awaitPointerEventScope {
+                    while (true) awaitPointerEvent(PointerEventPass.Initial).changes.forEach { it.consume() }
+                }
+            }
+        pageState.SaveableStateProvider(page.tab) {
+            Box(interactiveFrame) {
+                content(page.tab)
+            }
+        }
+    }
+}
+
 @Composable
 fun GameReplayApp(viewModel: ReplayViewModel) {
     val context = LocalContext.current
-    var currentTab by remember { mutableStateOf(NavigationTab.HOME) }
-    var activePreviewClip by remember { mutableStateOf<ReplayClip?>(null) }
+    var destination by remember { mutableStateOf(Page(NavigationTab.HOME, PageMotion.Fade)) }
+    val currentTab = destination.tab
+    fun navigate(tab: NavigationTab, motion: PageMotion = PageMotion.Fade) {
+        if (tab == destination.tab) return
+        destination = Page(tab, motion)
+    }
+    val statusColor = animateColorAsState(
+        targetValue = when (currentTab) {
+            NavigationTab.HOME -> AppBackgroundGradientTop
+            NavigationTab.GAMEMODE -> Color(0xFFE0EEFF)
+            else -> AppBackground
+        },
+        animationSpec = tween(220), label = "Header background"
+    )
+    var activePreview by remember { mutableStateOf<VideoPreview?>(null) }
+    // null means browsing. An empty set keeps selection mode open for "全选".
+    var librarySelection by remember { mutableStateOf<Set<Long>?>(null) }
     val activity = context as? android.app.Activity
 
-    androidx.activity.compose.BackHandler {
-        if (activePreviewClip != null) {
-            activePreviewClip = null
+    androidx.activity.compose.BackHandler(enabled = activePreview == null) {
+        if (librarySelection != null) {
+            librarySelection = null
         } else if (currentTab != NavigationTab.HOME) {
-            currentTab = NavigationTab.HOME
+            val backMotion = if (destination.motion == PageMotion.Push) PageMotion.Pop else PageMotion.Fade
+            navigate(NavigationTab.HOME, backMotion)
         } else {
             activity?.moveTaskToBack(true)
         }
     }
 
-    val dashboardState by viewModel.dashboardState.collectAsStateWithLifecycle()
-    val settings by viewModel.settings.collectAsStateWithLifecycle()
-    val clips by viewModel.clips.collectAsStateWithLifecycle()
-    val totalStorageUsed by viewModel.totalStorageUsed.collectAsStateWithLifecycle()
-
     Box(modifier = Modifier.fillMaxSize()) {
         Scaffold(
-            modifier = Modifier
-                .fillMaxSize()
-                .background(AppBackground),
+            modifier = Modifier.fillMaxSize().then(
+                if (activePreview != null) Modifier.clearAndSetSemantics { } else Modifier
+            ),
+            containerColor = AppBackground,
             contentWindowInsets = WindowInsets(0, 0, 0, 0),
-            bottomBar = {
-                NavigationBar(
-                    containerColor = PureWhite,
-                    contentColor = PrimaryBlue,
-                    tonalElevation = 0.dp,
-                    windowInsets = NavigationBarDefaults.windowInsets,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .drawBehind {
-                            drawLine(
-                                color = BorderSubtle,
-                                start = Offset(0f, 0f),
-                                end = Offset(size.width, 0f),
-                                strokeWidth = 1.dp.toPx()
-                            )
-                        }
-                ) {
-                    NavigationTab.entries.forEach { tab ->
-                        val isSelected = currentTab == tab
-                        NavigationBarItem(
-                            selected = isSelected,
-                            onClick = { currentTab = tab },
-                            icon = {
-                                Icon(
-                                    imageVector = if (isSelected) tab.selectedIcon else tab.unselectedIcon,
-                                    contentDescription = tab.title,
-                                    modifier = Modifier.size(22.dp)
-                                )
-                            },
-                            label = {
-                                Text(
-                                    text = tab.title,
-                                    fontSize = 11.sp,
-                                    fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium
-                                )
-                            },
-                            colors = NavigationBarItemDefaults.colors(
-                                selectedIconColor = PrimaryBlue,
-                                selectedTextColor = PrimaryBlue,
-                                indicatorColor = PrimaryBlueLight,
-                                unselectedIconColor = TextMuted,
-                                unselectedTextColor = TextMuted
-                            ),
-                            modifier = Modifier.testTag("nav_tab_${tab.name.lowercase()}")
-                        )
-                    }
-                }
+            bottomBar = navigation@{
+                if (currentTab == NavigationTab.LIBRARY && librarySelection != null) return@navigation
+                ReplayDock(currentTab) { navigate(it) }
             }
         ) { innerPadding ->
+            // Let pages scroll behind the floating dock. Only the end of each list needs clearance.
+            val dockPadding = innerPadding.calculateBottomPadding()
             Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .background(AppBackground)
+                    .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal))
+                    .drawBehind { drawRect(statusColor.value) }
                     .statusBarsPadding()
-                    .padding(bottom = innerPadding.calculateBottomPadding())
+                    .background(AppBackground)
             ) {
-                Crossfade(
-                    targetState = currentTab,
-                    label = "screen_crossfade"
-                ) { tab ->
+                ReplayPages(destination) { tab ->
                     when (tab) {
                         NavigationTab.HOME -> {
+                            val dashboardState by viewModel.dashboardState.collectAsStateWithLifecycle()
+                            val settings by viewModel.settings.collectAsStateWithLifecycle()
                             DashboardScreen(
+                                dockPadding = dockPadding,
                                 state = dashboardState,
                                 settings = settings,
-                                recentClips = clips,
                                 onStartReplay = { resultCode, resultData ->
                                     viewModel.startReplayEngine(resultCode, resultData)
                                 },
@@ -251,47 +273,43 @@ fun GameReplayApp(viewModel: ReplayViewModel) {
                                 onToggleFloatingOverlay = { enabled ->
                                     viewModel.toggleFloatingOverlay(enabled)
                                 },
-                                onToggleGameMode = { enabled ->
-                                    viewModel.updateSettings(settings.copy(isGameModeActive = enabled))
-                                },
                                 onSelectGame = { game ->
                                     viewModel.updateSettings(settings.copy(currentGameTitle = game))
                                 },
-                                onLaunchGame = { game ->
-                                    viewModel.launchGameAndSelect(game)
-                                },
-                                onNavigateToLibrary = { currentTab = NavigationTab.LIBRARY },
-                                onNavigateToGameMode = { currentTab = NavigationTab.GAMEMODE },
-                                onNavigateToSettings = { currentTab = NavigationTab.SETTINGS },
-                                onUpdateSettings = { viewModel.updateSettings(it) },
-                                onPlayClip = { clip -> activePreviewClip = clip }
+                                onNavigateToLibrary = { navigate(NavigationTab.LIBRARY, PageMotion.Push) },
+                                onNavigateToGameMode = { navigate(NavigationTab.GAMEMODE, PageMotion.Push) },
+                                onNavigateToSettings = { navigate(NavigationTab.SETTINGS, PageMotion.Push) }
                             )
                         }
                         NavigationTab.LIBRARY -> {
+                            val clips by viewModel.clips.collectAsStateWithLifecycle()
+                            val totalStorageUsed by viewModel.totalStorageUsed.collectAsStateWithLifecycle()
+                            val galleryProgress by viewModel.galleryProgress.collectAsStateWithLifecycle()
+                            val deleting by viewModel.deleting.collectAsStateWithLifecycle()
                             ReplayLibraryScreen(
+                                dockPadding = dockPadding,
                                 clips = clips,
                                 totalStorageUsed = totalStorageUsed,
-                                onPlayClip = { clip ->
-                                    activePreviewClip = clip
-                                },
-                                onDeleteClip = { clip ->
-                                    viewModel.deleteClip(clip)
-                                },
-                                onUpdateTitle = { id, newTitle ->
-                                    viewModel.updateClipTitle(id, newTitle)
-                                },
-                                onToggleFavorite = { clip ->
-                                    viewModel.toggleFavorite(clip)
-                                },
-                                onNavigateToSettings = {
-                                    currentTab = NavigationTab.SETTINGS
-                                }
+                                selection = librarySelection,
+                                onSelect = { librarySelection = it },
+                                galleryProgress = galleryProgress,
+                                onSaveClips = { viewModel.saveClipsToGallery(it) },
+                                preview = activePreview,
+                                onPlayClip = { if (currentTab == NavigationTab.LIBRARY) activePreview = it },
+                                onDeleteClips = viewModel::deleteClips,
+                                deleting = deleting,
+                                onUpdateTitle = viewModel::updateClipTitle,
+                                onSetFavorites = viewModel::setFavorites,
+                                onSetTrashed = viewModel::setTrashed
                             )
                         }
                         NavigationTab.GAMEMODE -> {
+                            val settings by viewModel.settings.collectAsStateWithLifecycle()
+                            val games by viewModel.detectedGames.collectAsStateWithLifecycle()
                             GameModeScreen(
+                                dockPadding = dockPadding,
                                 settings = settings,
-                                detectedGames = dashboardState.detectedGames,
+                                detectedGames = games,
                                 onToggleGameMode = { enabled ->
                                     viewModel.updateSettings(settings.copy(isGameModeActive = enabled))
                                 },
@@ -307,7 +325,10 @@ fun GameReplayApp(viewModel: ReplayViewModel) {
                             )
                         }
                         NavigationTab.SETTINGS -> {
+                            val settings by viewModel.settings.collectAsStateWithLifecycle()
+                            val totalStorageUsed by viewModel.totalStorageUsed.collectAsStateWithLifecycle()
                             SettingsScreen(
+                                dockPadding = dockPadding,
                                 settings = settings,
                                 totalStorageUsed = totalStorageUsed,
                                 onUpdateSettings = { newSettings ->
@@ -323,15 +344,13 @@ fun GameReplayApp(viewModel: ReplayViewModel) {
             }
         }
 
-        activePreviewClip?.let { clip ->
+        activePreview?.let { preview ->
+            val galleryProgress by viewModel.galleryProgress.collectAsStateWithLifecycle()
             VideoPlayerDialog(
-                clip = clip,
-                onDismiss = { activePreviewClip = null },
-                onToggleFavorite = { favClip ->
-                    if (favClip.id > 0L) {
-                        viewModel.toggleFavorite(favClip)
-                    }
-                }
+                preview = preview,
+                onDismiss = { activePreview = null },
+                saving = galleryProgress != null,
+                onSaveToGallery = { completed -> viewModel.saveClipsToGallery(listOf(preview.clip), completed) }
             )
         }
     }

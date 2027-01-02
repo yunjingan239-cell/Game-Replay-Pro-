@@ -304,6 +304,7 @@ class ReplayRecorderService : Service() {
                 )
             },
             onTelemetryUpdate = { telemetry ->
+                ReplayAccessibilityService.setMicSilenced(telemetry.isMicSilencedBySystem)
                 _serviceStatus.value = _serviceStatus.value.copy(
                     encoderName = telemetry.encoderName,
                     codecMime = telemetry.codecMime,
@@ -346,10 +347,6 @@ class ReplayRecorderService : Service() {
 
         serviceScope.launch {
             repo.settings.collect { updatedSettings ->
-                repo.bufferManager.updateTargetDuration(
-                    updatedSettings.bufferDurationSeconds,
-                    updatedSettings.maxChunksInRing
-                )
                 if (updatedSettings.micAudioEnabled || updatedSettings.internalAudioEnabled) {
                     ensureMicrophoneForegroundTypeIfNeeded()
                 }

@@ -74,7 +74,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.ui.theme.BorderSubtle
-import com.example.ui.theme.PrimaryBlue
+import com.example.ui.theme.Accent
 import com.example.ui.theme.PureWhite
 import com.example.ui.theme.TextMuted
 import com.example.ui.theme.TextTitle
@@ -373,7 +373,7 @@ fun FloatingReplayOverlay(
                 modifier = Modifier
                     .size(width = 20.dp, height = 44.dp)
                     .clip(RoundedCornerShape(topEnd = 12.dp, bottomEnd = 12.dp))
-                    .background(PrimaryBlue.copy(alpha = 0.85f))
+                    .background(Accent.copy(alpha = 0.85f))
                     .border(1.dp, PureWhite.copy(alpha = 0.9f), RoundedCornerShape(topEnd = 12.dp, bottomEnd = 12.dp))
                     .clickable {
                         isHiddenCollapsed = false
@@ -405,7 +405,7 @@ fun FloatingReplayOverlay(
                     )
                     .border(
                         width = 1.5.dp,
-                        color = if (isSaving) Color(0xFFFF4D4F) else PrimaryBlue.copy(alpha = 0.65f),
+                        color = if (isSaving) Color(0xFFFF4D4F) else Accent.copy(alpha = 0.65f),
                         shape = CircleShape
                     )
                     .pointerInput(Unit) {
@@ -473,7 +473,7 @@ fun FloatingReplayOverlay(
                     Icon(
                         imageVector = Icons.Default.Bolt,
                         contentDescription = "保存高光瞬间",
-                        tint = PrimaryBlue,
+                        tint = Accent,
                         modifier = Modifier.size((buttonSizeDp.value * 0.58f).dp)
                     )
                 }
@@ -508,7 +508,7 @@ fun FloatingReplayOverlay(
                             Column {
                                 Text(
                                     text = if (isBuffering) "已缓冲: ${bufferedSec}s" else "引擎待机",
-                                    color = PrimaryBlue,
+                                    color = Accent,
                                     fontSize = 12.sp,
                                     fontWeight = FontWeight.Bold
                                 )
@@ -540,7 +540,7 @@ fun FloatingReplayOverlay(
                                 Icon(
                                     imageVector = Icons.Default.PhotoSizeSelectSmall,
                                     contentDescription = "调整悬浮球尺寸",
-                                    tint = PrimaryBlue,
+                                    tint = Accent,
                                     modifier = Modifier.size(16.dp)
                                 )
                             }

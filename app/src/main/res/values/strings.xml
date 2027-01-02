@@ -12,6 +12,6 @@
     <string name="tile_subtitle_active">正在回录 • 点击关闭</string>
     <string name="tile_subtitle_inactive">点击开启</string>
     <string name="accessibility_service_label">Game Replay Pro 连麦收音辅助</string>
-    <string name="accessibility_service_summary">用于在《王者荣耀》等游戏连麦时启用无障碍并发收音悬浮标识，同步录制自己与队友语音</string>
-    <string name="accessibility_service_description">开启后，Game Replay Pro 在录屏期间会显示一个不遮挡触控的无障碍状态微标，使 Android 系统允许在游戏多人语音频道开启时同时向游戏和本应用输出麦克风人声。本服务不会读取屏幕内容或执行任何自动点击操作。</string>
+    <string name="accessibility_service_summary">录屏连麦时显示悬浮标识，帮助兼容设备共享麦克风</string>
+    <string name="accessibility_service_description">开启后，Game Replay Pro 在录屏期间会显示一个不遮挡触控的无障碍状态微标，帮助游戏和本应用共享麦克风。共享取决于系统，队友语音取决于游戏是否允许内录。本服务不会读取屏幕内容或执行任何自动点击操作。</string>
 </resources>

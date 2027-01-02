@@ -11,11 +11,6 @@ import android.service.quicksettings.TileService
 import android.util.Log
 import android.widget.Toast
 import com.example.R
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.Job
-import kotlinx.coroutines.flow.collectLatest
-import kotlinx.coroutines.launch
 
 /**
  * Android Quick Settings Tile Service (下拉控制中心快捷控制开关).
@@ -27,42 +22,29 @@ import kotlinx.coroutines.launch
 class ReplayTileService : TileService() {
 
     private val tag = "ReplayTileService"
-    private var serviceJob: Job? = null
-    private val scope = CoroutineScope(Dispatchers.Main)
 
     override fun onTileAdded() {
         super.onTileAdded()
-        val isBuffering = ReplayRecorderService.syncAndVerifyState(this)
-        updateTileState(isBuffering)
+        ReplayTilePlacement.setAdded(this, true)
+        requestTileUpdate(this)
+    }
+
+    override fun onTileRemoved() {
+        super.onTileRemoved()
+        ReplayTilePlacement.setAdded(this, false)
     }
 
     override fun onStartListening() {
         super.onStartListening()
-        // Verify live OS service status so if app was force-closed in background, tile immediately resets to INACTIVE
-        val initialBuffering = ReplayRecorderService.syncAndVerifyState(this)
-        updateTileState(initialBuffering)
-
-        serviceJob?.cancel()
-        var lastBufferingState: Boolean? = initialBuffering
-        serviceJob = scope.launch {
-            ReplayRecorderService.serviceStatus.collectLatest { status ->
-                val isTrulyBuffering = status.isBuffering && ReplayRecorderService.syncAndVerifyState(this@ReplayTileService)
-                if (lastBufferingState != isTrulyBuffering) {
-                    lastBufferingState = isTrulyBuffering
-                    updateTileState(isTrulyBuffering)
-                }
-            }
-        }
-    }
-
-    override fun onStopListening() {
-        super.onStopListening()
-        serviceJob?.cancel()
-        serviceJob = null
+        // An upgrade or reboot doesn't repeat onTileAdded. System UI binds the active
+        // tile when the app requests a refresh on resume or the recorder changes state.
+        ReplayTilePlacement.setAdded(this, true)
+        updateTileState(ReplayRecorderService.syncAndVerifyState(this))
     }
 
     override fun onClick() {
         super.onClick()
+        ReplayTilePlacement.setAdded(this, true)
         if (isLocked) {
             unlockAndRun {
                 performClickAction()
